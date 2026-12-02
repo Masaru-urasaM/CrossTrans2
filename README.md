@@ -138,6 +138,8 @@ python tools/verify_ui_bundle.py --exe dist-release/CrossTrans2.exe
 ./tools/build_installer.ps1 -SourceExe dist-release/CrossTrans2.exe
 ```
 
+To publish a release that installed copies update to, follow [docs/RELEASING.md](docs/RELEASING.md).
+
 ---
 
 ## Privacy, Security & License
