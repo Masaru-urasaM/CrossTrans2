@@ -52,7 +52,7 @@ PIP = Download('26.3',
 DOWNLOAD_TIMEOUT = 120      # seconds per request
 SETUP_TIMEOUT = 300         # seconds for installing pip and setuptools into the runtime
 READY_FILE = 'crosstrans-ready.txt'
-PREPARING = "Downloading Python for language packs (once, about 13 MB)..."
+PREPARING = "Downloading Python for language packs (once, about 15 MB)..."
 
 Progress = Optional[Callable[[str, int], None]]
 

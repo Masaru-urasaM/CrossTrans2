@@ -5,7 +5,7 @@ All notable user-facing changes to **CrossTrans 2** are documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- **Language packs no longer need Python on your computer:** on a computer without Python, the first language pack you install downloads a private copy of Python for language packs (about 13 MB, once, from python.org, checked against a pinned checksum). A Python you already have is still used as before.
+- **Language packs no longer need Python on your computer:** on a computer without Python, the first language pack you install downloads a private copy of Python for language packs (about 15 MB, once, from python.org, checked against a pinned checksum). A Python you already have is still used as before.
 - **Vietnamese language pack splits words again:** a newer release of its tokenizer had made the pack fall back to splitting on spaces only. If you installed the Vietnamese pack before, remove it and install it again in **Settings → Language packs**.
 
 ## [2.0.1] - 2026-11-28

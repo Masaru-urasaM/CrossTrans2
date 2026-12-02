@@ -3664,8 +3664,8 @@
   "CrossTrans could not set up Python for language packs. Try again, or look in the log for details.": {
     "ja": "言語パック用のPythonを準備できませんでした。もう一度試すか、ログで詳細を確認してください。"
   },
-  "Downloading Python for language packs (once, about 13 MB)": {
-    "ja": "言語パック用のPythonをダウンロード中（初回のみ、約13 MB）"
+  "Downloading Python for language packs (once, about 15 MB)": {
+    "ja": "言語パック用のPythonをダウンロード中（初回のみ、約15 MB）"
   },
   "Setting up pip for language packs": {
     "ja": "言語パック用のpipを準備中"

@@ -77,7 +77,10 @@ dist-candidate\CrossTrans2.exe --self-check logs\self-check.json             # e
 ```
 
 Install it over the current version and use it for a while: the features of this release, a translation,
-the Settings window.
+the Settings window. When the release changes language packs, also install one (Chinese installs in
+seconds) from a PowerShell window whose `PATH` hides every Python (keep `C:\Windows\System32`; drop
+`C:\Windows`, where `py.exe` lives, the Python folders and `%LOCALAPPDATA%\Microsoft\WindowsApps`) and with
+`APPDATA` / `LOCALAPPDATA` pointing at a scratch folder: the log must show `runtime.ready`.
 
 ### 5. Publish
 
@@ -94,7 +97,8 @@ the two SHA-256 values from `SHA256SUMS.txt`:
 ```
 
 ```powershell
-$sha = git rev-parse HEAD     # the commit the candidate was built from
+# The commit the candidate was built from, not HEAD: a docs commit may have landed since
+$sha = gh release view candidate-2.0.2-<sha8> --json targetCommitish --jq .targetCommitish
 gh release create v2.0.2 dist-candidate\CrossTrans2Setup_v2.0.2.exe dist-candidate\CrossTrans2.exe `
     dist-candidate\SHA256SUMS.txt --target $sha --title "CrossTrans 2.0.2" --notes-file release-notes.md --latest
 ```

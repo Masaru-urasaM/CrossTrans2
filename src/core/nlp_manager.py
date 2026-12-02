@@ -1393,9 +1393,13 @@ class NLPManager:
 
             # 5. Force is_installed() to return False by caching False
             self._installed_cache[language] = False
+            getattr(self, '_basic_mode_languages', set()).discard(language)
 
             # 6. Update config
             if self.config:
+                # is_installed() answers True for a basic-mode language before anything else, so a pack
+                # that fell back to whitespace splitting could not be removed and installed again
+                self.config.remove_nlp_basic_mode(language)
                 installed = self.config.get('nlp_installed', [])
                 if language in installed:
                     installed.remove(language)

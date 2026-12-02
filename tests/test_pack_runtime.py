@@ -345,6 +345,22 @@ class TestVietnamesePins:
         assert entries(custom) == ['jieba']
 
 
+class TestRemovingABasicModePack:
+    def test_a_pack_in_basic_mode_can_be_removed_and_installed_again(self, frozen, monkeypatch):
+        # Vietnamese packs installed before the underthesea pin fell back to basic mode; removing one must
+        # make it installable again, which the changelog tells those users to do
+        config = FakeConfig()
+        config.basic.add('Vietnamese')
+        config.values['nlp_installed'] = ['Vietnamese']
+        manager = nm.NLPManager(config)
+        assert manager.is_installed('Vietnamese')
+        monkeypatch.setattr(nm, 'get_python_executable', lambda: None)
+        assert manager.uninstall('Vietnamese') == (True, '')
+        assert not config.is_nlp_basic_mode('Vietnamese') and config.values['nlp_installed'] == []
+        manager._installed_cache.clear()
+        assert not manager.is_installed('Vietnamese')
+
+
 class TestInstallWithTheRuntime:
     @pytest.fixture
     def setup(self, frozen, monkeypatch):
