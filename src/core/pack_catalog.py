@@ -166,6 +166,8 @@ def explain_failure(error: str) -> str:
     if _has(text, r'connection', r'network', r'timed? ?out', r'getaddrinfo', r'name resolution', r'\bssl\b',
             r'proxy', r'could not find a version', r'no matching distribution'):
         return "CrossTrans could not download the packages. Check your internet connection, then try again."
+    if _has(text, r'could not prepare python for language packs'):
+        return "CrossTrans could not set up Python for language packs. Try again, or look in the log for details."
     first = next((line.strip() for line in (error or '').splitlines() if line.strip()), '')
     if not first:
         return "Try again, or look in the log for details."

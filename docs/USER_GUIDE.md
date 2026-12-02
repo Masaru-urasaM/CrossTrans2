@@ -251,6 +251,8 @@ Whenever Japanese text appears in the Translator, Quick Translate popup, History
 ### Language Packs (Better Word Splitting)
 For languages without spaces between words (Japanese, Chinese, Korean, Thai) and many European/Asian languages, install the corresponding offline tokenizer in **Settings → Language packs** so the Dictionary splits passages into accurate natural words.
 
+You do not need to install Python. If your computer has none, the first pack you install also downloads a private copy of Python for language packs (about 13 MB, once, from python.org); the packs themselves come from PyPI, so an internet connection is needed.
+
 <p align="center">
   <img src="guide/images/settings_language_packs.png" alt="Settings — Language Packs" width="760" />
 </p>

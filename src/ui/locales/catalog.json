@@ -3660,5 +3660,14 @@
   },
   "All saved API keys failed for different reasons (a key or model setting error on one key, and a temporary service or rate-limit error on another). Check Details below, try again, or review Settings > API keys.": {
     "ja": "保存されているすべてのAPIキーが異なる原因で失敗しました（キーまたはモデル設定のエラーと、一時的なサービスまたはレート制限のエラー）。下の詳細を確認して再試行するか、設定 > APIキーを見直してください。"
+  },
+  "CrossTrans could not set up Python for language packs. Try again, or look in the log for details.": {
+    "ja": "言語パック用のPythonを準備できませんでした。もう一度試すか、ログで詳細を確認してください。"
+  },
+  "Downloading Python for language packs (once, about 13 MB)": {
+    "ja": "言語パック用のPythonをダウンロード中（初回のみ、約13 MB）"
+  },
+  "Setting up pip for language packs": {
+    "ja": "言語パック用のpipを準備中"
   }
 }

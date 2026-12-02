@@ -251,6 +251,8 @@ Mỗi khi có chữ tiếng Nhật (Kanji) xuất hiện ở cửa sổ dịch, 
 ### Gói ngôn ngữ (Language Packs) giúp tách từ chuẩn xác
 Với các ngôn ngữ không có dấu cách giữa các từ (tiếng Nhật, Trung, Hàn, Thái...) và hơn 20 ngôn ngữ khác, bạn nên vào **Settings → Language packs** để tải gói tách từ offline tương ứng — từ điển sẽ tách đúng từng từ vựng tự nhiên thay vì tách từng chữ rời rạc.
 
+Bạn không cần cài Python. Nếu máy chưa có Python, lần cài gói đầu tiên sẽ tự tải một bản Python riêng cho gói ngôn ngữ (khoảng 13 MB, chỉ một lần, từ python.org); các gói được tải từ PyPI nên cần có Internet.
+
 <p align="center">
   <img src="guide/images/settings_language_packs.png" alt="Cài đặt Gói ngôn ngữ (Language Packs)" width="760" />
 </p>

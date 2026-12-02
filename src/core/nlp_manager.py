@@ -20,7 +20,7 @@ import logging
 from typing import Dict, List, Optional, Callable, Tuple
 from dataclasses import dataclass
 
-from src.core import lang_id
+from src.core import lang_id, pack_runtime
 from src.product import profile_dir
 
 
@@ -71,7 +71,10 @@ def get_python_executable() -> Optional[str]:
     """Get the Python executable path.
 
     When running as a PyInstaller EXE, sys.executable points to the EXE itself,
-    not the Python interpreter. In that case, we need to find the system Python.
+    not the Python interpreter. In that case the order is: the Python a previous
+    install recorded as working, a Python on the computer, then the private
+    runtime of `pack_runtime` if it was set up (Decision 113). Installing and
+    subprocess tokenization both ask here, so they use the same interpreter.
 
     Returns:
         Path to Python executable, or None if not found
@@ -101,6 +104,19 @@ def get_python_executable() -> Optional[str]:
     except Exception:
         pass
 
+    system = _system_python()
+    if system:
+        return system
+    runtime = pack_runtime.ready_python()
+    if runtime:
+        logging.info(f"Using the language-pack Python: {runtime}")
+        return runtime
+    logging.error("Could not find system Python executable")
+    return None
+
+
+def _system_python() -> Optional[str]:
+    """A Python installed on the computer: on PATH, the Python Launcher, or a usual install folder."""
     python_names = ['python', 'python3', 'py']
 
     for name in python_names:
@@ -140,7 +156,6 @@ def get_python_executable() -> Optional[str]:
                 logging.info(f"Found Python at: {matches[0]}")
                 return matches[0]
 
-    logging.error("Could not find system Python executable")
     return None
 
 
@@ -199,6 +214,35 @@ def get_all_python_executables() -> List[str]:
 
     logging.info(f"Discovered {len(verified)} Python interpreters: {verified}")
     return verified
+
+
+def _requirement_name(package: str) -> str:
+    """The project name of a pip requirement: "underthesea_core==1.0.7" -> "underthesea-core"."""
+    return re.split(r'[=<>!~\[;\s]', package, maxsplit=1)[0].lower().replace('_', '-')
+
+
+def _pip_install_command(python_exe: str, package: str, target: Optional[str]) -> List[str]:
+    """pip's command line for one of a pack's packages, into `target` when given (EXE builds)."""
+    command = [python_exe, "-m", "pip", "install", package, "--quiet", "--disable-pip-version-check"]
+    # underthesea goes in with --no-deps so pip keeps the pinned underthesea_core (see LANGUAGE_PACKS)
+    if _requirement_name(package) == "underthesea":
+        command.append("--no-deps")
+    if target:
+        command.extend(["--target", target])
+    if pack_runtime.is_runtime(python_exe):
+        # pip's isolated build environment needs PYTHONPATH, which the runtime ignores (Decision 113)
+        command.append("--no-build-isolation")
+    return command
+
+
+def _sys_path_prelude() -> str:
+    """Lines that put the EXE's pack folder on `sys.path` in a script run by another Python.
+
+    PYTHONPATH (set as well) is enough for an installed Python; the private runtime ignores it.
+    """
+    if not is_frozen():
+        return ""
+    return f"import sys\nsys.path.insert(0, {get_custom_packages_dir()!r})\n"
 
 
 # Initialize custom packages path at module load time
@@ -351,13 +395,16 @@ LANGUAGE_PACKS: Dict[str, LanguagePack] = {
         # Pin underthesea_core to 1.0.7 - version 2.0.0+ has CPU instruction compatibility issues
         # (causes 'Illegal instruction' SIGILL on some CPUs)
         # Dependencies must be listed BEFORE underthesea (which is installed with --no-deps)
+        # underthesea 9.1.5 is the last release that works with core 1.0.7: 9.2.0 needs core 2.0.0+, and an
+        # unpinned install got a word_tokenize that fails to import (CRFTagger), so the pack fell back to
+        # basic splitting (Decision 113)
         packages=[
             "underthesea_core==1.0.7",
             "scikit-learn",
             "python-crfsuite",
             "joblib",
             "PyYAML",
-            "underthesea",  # Must be LAST - installed with --no-deps to preserve pinned core
+            "underthesea==9.1.5",  # Must be LAST - installed with --no-deps to preserve pinned core
         ],
         size_mb=120,  # Increased due to scikit-learn
         module_check="underthesea",
@@ -867,8 +914,13 @@ class NLPManager:
             total_steps = len(pack.packages)
             current_step = 0
 
-            # Get Python executable (handles frozen EXE case)
+            # Get Python executable (handles frozen EXE case); a computer without one gets the
+            # private runtime, downloaded the first time (Decision 113)
             python_exe = get_python_executable()
+            if not python_exe and is_frozen():
+                python_exe, runtime_error = pack_runtime.ensure(progress_callback)
+                if not python_exe:
+                    return False, runtime_error
             if not python_exe:
                 return False, "Python not found. Please install Python and add it to PATH."
 
@@ -883,26 +935,11 @@ class NLPManager:
                 # Use Popen instead of run to avoid hanging on Windows
                 # when output buffers fill up
                 try:
-                    # Build pip command
-                    pip_cmd = [python_exe, "-m", "pip", "install", package,
-                               "--quiet", "--disable-pip-version-check"]
-
-                    # For Vietnamese: install underthesea with --no-deps to prevent
-                    # it from upgrading underthesea_core (we pinned it to 1.0.7)
-                    if package == "underthesea":
-                        pip_cmd.append("--no-deps")
-                        logging.info(f"Installing {package} with --no-deps to preserve pinned underthesea_core")
-
                     # For EXE builds, install to custom directory to avoid conflicts
                     frozen = is_frozen()
                     logging.info(f"=== Install {package}: is_frozen={frozen}, python_exe={python_exe} ===")
-
-                    if frozen:
-                        custom_dir = get_custom_packages_dir()
-                        pip_cmd.extend(["--target", custom_dir])
-                        logging.info(f"Installing {package} to custom dir: {custom_dir}")
-                    else:
-                        logging.info(f"Installing {package} to system site-packages (not frozen)")
+                    pip_cmd = _pip_install_command(python_exe, package,
+                                                   get_custom_packages_dir() if frozen else None)
 
                     logging.info(f"pip command: {' '.join(pip_cmd)}")
 
@@ -1012,6 +1049,9 @@ class NLPManager:
 
             # Full installation verified successfully -- clear basic mode if previously set
             if self.config:
+                if pack_runtime.is_runtime(python_exe):
+                    # Its packs keep running on it even if a Python of another version is installed later
+                    self.config.set_nlp_working_python(python_exe)
                 self.config.remove_nlp_basic_mode(language)
                 installed = self.config.get('nlp_installed', [])
                 if language not in installed:
@@ -1037,7 +1077,8 @@ class NLPManager:
         """Try reinstalling with other Python versions when initial verification fails.
 
         Discovers all available Python interpreters, cleans the custom packages
-        directory, and retries pip install + verification with each one.
+        directory, and retries pip install + verification with each one. The
+        private runtime (Decision 113), matching the EXE's own version, comes last.
 
         Returns True if any Python version produces a working installation.
         """
@@ -1045,16 +1086,21 @@ class NLPManager:
         original_norm = os.path.normcase(original_python) if original_python else ""
         candidates = [p for p in all_pythons if os.path.normcase(p) != original_norm]
 
-        if not candidates:
-            logging.info("No alternative Python versions found for retry")
-            return False
-
         logging.info(f"Retrying {language} install with {len(candidates)} "
                      f"alternative Python(s): {candidates}")
 
         custom_dir = get_custom_packages_dir()
 
-        for i, alt_python in enumerate(candidates):
+        def runtime_last():
+            yield from candidates
+            if not pack_runtime.is_runtime(original_python):
+                runtime, error = pack_runtime.ensure(progress_callback)
+                if runtime:
+                    yield runtime
+                else:
+                    logging.info(f"[RETRY] No language-pack Python to try: {error}")
+
+        for i, alt_python in enumerate(runtime_last()):
             try:
                 ver_result = subprocess.run(
                     [alt_python, '--version'],
@@ -1065,7 +1111,7 @@ class NLPManager:
             except Exception:
                 ver_str = "unknown"
 
-            logging.info(f"[RETRY {i+1}/{len(candidates)}] Trying {alt_python} ({ver_str})")
+            logging.info(f"[RETRY {i+1}] Trying {alt_python} ({ver_str})")
             if progress_callback:
                 progress_callback(f"Trying {ver_str}...", 92 + i)
 
@@ -1082,11 +1128,7 @@ class NLPManager:
             # Reinstall all packages with this Python
             install_ok = True
             for package in pack.packages:
-                pip_cmd = [alt_python, "-m", "pip", "install", package,
-                           "--quiet", "--disable-pip-version-check",
-                           "--target", custom_dir]
-                if package == "underthesea":
-                    pip_cmd.append("--no-deps")
+                pip_cmd = _pip_install_command(alt_python, package, custom_dir)
 
                 try:
                     result = subprocess.run(
@@ -1298,8 +1340,9 @@ class NLPManager:
                     # For EXE builds, directly remove from custom directory
                     if is_frozen():
                         custom_dir = get_custom_packages_dir()
-                        # Package name normalization (e.g., "unidic-lite" -> "unidic_lite")
-                        pkg_dir_name = package.replace('-', '_').lower()
+                        # Package name normalization (e.g., "unidic-lite" -> "unidic_lite",
+                        # "underthesea_core==1.0.7" -> "underthesea_core")
+                        pkg_dir_name = _requirement_name(package).replace('-', '_')
                         pkg_path = os.path.join(custom_dir, pkg_dir_name)
 
                         if os.path.isdir(pkg_path):
@@ -1331,7 +1374,7 @@ class NLPManager:
                     # CREATE_NO_WINDOW on Windows to prevent console popup
                     creation_flags = 0x08000000 if sys.platform == 'win32' else 0
                     proc = subprocess.Popen(
-                        [python_exe, "-m", "pip", "uninstall", package, "-y"],
+                        [python_exe, "-m", "pip", "uninstall", _requirement_name(package), "-y"],
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
@@ -1545,7 +1588,7 @@ class NLPManager:
                 env['PYTHONPATH'] = f"{custom_dir};{pythonpath}" if pythonpath else custom_dir
 
             result = subprocess.run(
-                [python_exe, "-c", f"import {module_name}; print('OK')"],
+                [python_exe, "-c", f"{_sys_path_prelude()}import {module_name}; print('OK')"],
                 capture_output=True, text=True, timeout=15,
                 stdin=subprocess.DEVNULL, env=env,
                 creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, 'CREATE_NO_WINDOW') else 0
@@ -1627,7 +1670,7 @@ class NLPManager:
         if not pack:
             return None
 
-        header = (
+        header = _sys_path_prelude() + (
             "import sys, json\n"
             "sys.stdout.reconfigure(encoding='utf-8')\n"
             "text = sys.stdin.read()\n"
@@ -1659,6 +1702,12 @@ class NLPManager:
         elif language == "Thai":
             body = (
                 "    from pythainlp.tokenize import word_tokenize\n"
+                "    result = word_tokenize(text)\n"
+            )
+        elif language == "Vietnamese":
+            # Without this a Vietnamese pack that the EXE cannot import fell back to whitespace splitting
+            body = (
+                "    from underthesea import word_tokenize\n"
                 "    result = word_tokenize(text)\n"
             )
         elif pack.udpipe_model:
@@ -1696,7 +1745,7 @@ class NLPManager:
 
         # Build tokenization script - handles both success and Python-level errors
         # IMPORTANT: Must set UTF-8 encoding for Vietnamese characters on Windows
-        script = f'''
+        script = _sys_path_prelude() + f'''
 import sys
 import json
 sys.stdout.reconfigure(encoding='utf-8')
