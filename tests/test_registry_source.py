@@ -385,27 +385,92 @@ def test_the_apps_default_models_still_route_back_to_their_provider(config, monk
             assert manager._identify_provider(model, key) == provider, (provider, model)
 
 
-# --------------------------------------------------------------------------- what the registry cannot give: carried forward
+# --------------------------------------------- what the registry cannot give: the trial limit carried, the app's defaults
 
-def test_defaults_and_the_trial_limit_come_from_the_table_the_app_holds(catalog, legacy):
+HARDCODED_DEFAULTS = {k: list(v) for k, v in DEFAULT_MODELS_BY_PROVIDER.items()}
+
+
+def set_status(catalog, provider_id, model_id, status):
+    """Give one chat model of the catalog another lifecycle status."""
+    for model in catalog['models']:
+        if model.get('provider') == provider_id and model.get('id') == model_id and model.get('kind') == 'chat':
+            model.setdefault('lifecycle', {})['status'] = status
+            return
+    raise AssertionError(f'{provider_id}/{model_id} is not a chat model of the recorded catalog')
+
+
+def test_the_trial_limit_comes_from_the_held_table_but_the_defaults_are_the_apps(catalog, legacy):
+    """Decision 115: the held Worker defaults are not carried forward, the app's own table is used."""
     config = registry_to_config_v2(catalog, base=legacy)
-    assert config['default_models_by_provider'] == legacy['default_models_by_provider']
+    assert config['default_models_by_provider'] == HARDCODED_DEFAULTS
+    assert config['default_models_by_provider'] != legacy['default_models_by_provider']
     assert config['trial_daily_limit'] == legacy['trial_daily_limit'] == 20
-    config['default_models_by_provider']['Google'].append('mutated')
-    assert 'mutated' not in legacy['default_models_by_provider']['Google']        # a copy, not the base's own lists
+
+
+def test_retired_defaults_held_from_the_worker_are_not_carried_forward(catalog, legacy):
+    """DEFERRED D37: the Worker table of 2026-11-27 named two defaults the registry no longer lists; an installed app
+    kept them for as long as the registry answered, whatever a release changed."""
+    assert 'claude-haiku-4-5' in legacy['default_models_by_provider']['Anthropic']
+    assert 'Meta-Llama-3.3-70B-Instruct' in legacy['default_models_by_provider']['SambaNova']
+    defaults = registry_to_config_v2(catalog, base=legacy)['default_models_by_provider']
+    assert 'claude-haiku-4-5' not in defaults['Anthropic']
+    assert 'Meta-Llama-3.3-70B-Instruct' not in defaults['SambaNova']
+    assert defaults['Anthropic'] == HARDCODED_DEFAULTS['Anthropic']
+    assert defaults['SambaNova'] == HARDCODED_DEFAULTS['SambaNova']
 
 
 def test_without_a_held_table_the_defaults_are_the_hardcoded_ones_and_nothing_is_invented(catalog):
     config = registry_to_config_v2(catalog)
-    assert config['default_models_by_provider'] == {k: list(v) for k, v in DEFAULT_MODELS_BY_PROVIDER.items()}
+    assert config['default_models_by_provider'] == HARDCODED_DEFAULTS
     assert 'trial_daily_limit' not in config                                      # no hardcoded value exists: left out
 
 
 @pytest.mark.parametrize('base', [{}, {'default_models_by_provider': {}}, {'default_models_by_provider': 'x'},
                                   {'default_models_by_provider': {'Google': None}}, 'junk', None])
-def test_an_unusable_held_table_falls_back_to_the_hardcoded_defaults(catalog, base):
+def test_whatever_the_held_table_holds_the_defaults_are_the_hardcoded_ones(catalog, base):
     config = registry_to_config_v2(catalog, base=base)
-    assert config['default_models_by_provider'] == {k: list(v) for k, v in DEFAULT_MODELS_BY_PROVIDER.items()}
+    assert config['default_models_by_provider'] == HARDCODED_DEFAULTS
+
+
+def test_a_default_the_registry_no_longer_offers_is_dropped_and_the_order_is_kept(catalog, caplog):
+    assert HARDCODED_DEFAULTS['Google'] == ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-flash-latest']
+    set_status(catalog, 'google', 'gemini-2.5-flash-lite', 'deprecated')
+    with caplog.at_level(logging.INFO, logger=registry_source.logger.name):
+        defaults = registry_to_config_v2(catalog)['default_models_by_provider']
+    assert defaults['Google'] == ['gemini-3.5-flash-lite', 'gemini-flash-latest']
+    assert {k: v for k, v in defaults.items() if k != 'Google'} == {
+        k: v for k, v in HARDCODED_DEFAULTS.items() if k != 'Google'}
+    assert 'defaults for Google: dropped 1 id(s) the registry no longer offers: gemini-2.5-flash-lite' in caplog.text
+
+
+def test_a_preview_model_counts_as_offered(catalog):
+    set_status(catalog, 'google', 'gemini-flash-latest', 'preview')
+    assert registry_to_config_v2(catalog)['default_models_by_provider']['Google'] == HARDCODED_DEFAULTS['Google']
+
+
+def test_a_provider_none_of_whose_defaults_is_offered_keeps_its_list(catalog, caplog):
+    """An empty list would leave Model = Auto with nothing to try; rotation already moves past an id that fails."""
+    for model_id in HARDCODED_DEFAULTS['Groq']:
+        set_status(catalog, 'groq', model_id, 'retired')
+    with caplog.at_level(logging.INFO, logger=registry_source.logger.name):
+        defaults = registry_to_config_v2(catalog)['default_models_by_provider']
+    assert defaults['Groq'] == HARDCODED_DEFAULTS['Groq']
+    assert 'defaults for Groq: the registry offers none of 2, keeping them' in caplog.text
+
+
+def test_a_provider_the_registry_offers_nothing_for_keeps_its_defaults_quietly(catalog, caplog):
+    """Perplexity: the registry knows its models only as deprecated (see the model map tests above)."""
+    with caplog.at_level(logging.INFO, logger=registry_source.logger.name):
+        defaults = registry_to_config_v2(catalog)['default_models_by_provider']
+    assert defaults['Perplexity'] == HARDCODED_DEFAULTS['Perplexity'] == ['sonar', 'sonar-pro']
+    assert 'Perplexity' not in caplog.text
+
+
+def test_the_defaults_are_copies_of_the_apps_table(catalog):
+    defaults = registry_to_config_v2(catalog)['default_models_by_provider']
+    defaults['Google'].append('mutated')
+    assert 'mutated' not in DEFAULT_MODELS_BY_PROVIDER['Google']
+    assert 'mutated' not in registry_to_config_v2(catalog)['default_models_by_provider']['Google']
 
 
 @pytest.mark.parametrize('limit', [None, 'twenty', 2.5, True, [20]])

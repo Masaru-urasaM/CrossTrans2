@@ -81,7 +81,7 @@ def test_a_registry_that_answers_is_the_source_and_the_worker_is_not_contacted(e
     assert manager._fetching is False
 
 
-def test_the_table_is_the_registrys_with_defaults_and_trial_limit_from_the_held_worker_table(env):
+def test_the_table_is_the_registrys_with_the_apps_defaults_and_the_held_trial_limit(env):
     held = held_table()
     manager = make_manager(held)
     manager._fetch_remote_thread()
@@ -91,9 +91,23 @@ def test_the_table_is_the_registrys_with_defaults_and_trial_limit_from_the_held_
     assert manager.api_key_patterns == expected['api_key_patterns']
     assert manager.provider_api_urls == expected['provider_api_urls']
     assert manager.providers_list == expected['providers_list'] and manager.providers_list[0] == 'Auto'
-    assert manager.default_models_by_provider == held['default_models_by_provider']
+    assert manager.default_models_by_provider == expected['default_models_by_provider']
+    assert manager.default_models_by_provider == manager._build_hardcoded_defaults()['default_models_by_provider']
     assert manager._config['trial_daily_limit'] == held['trial_daily_limit'] == 20
     assert manager.config_updated_at == load_catalog()['build']['generated_at']
+
+
+def test_an_installed_app_drops_the_retired_defaults_of_its_cached_worker_table_for_good(env):
+    """DEFERRED D37 / Decision 115: the cached Worker table named claude-haiku-4-5 and Meta-Llama-3.3-70B-Instruct,
+    which the registry no longer lists. One refresh replaces them, and the cache file the next start-up reads agrees."""
+    held = held_table()
+    assert 'claude-haiku-4-5' in held['default_models_by_provider']['Anthropic']
+    manager = make_manager(held)
+    manager._fetch_remote_thread()
+    for table in (manager.default_models_by_provider, cached(env)['default_models_by_provider']):
+        assert 'claude-haiku-4-5' not in table['Anthropic']
+        assert 'Meta-Llama-3.3-70B-Instruct' not in table['SambaNova']
+        assert table == manager._build_hardcoded_defaults()['default_models_by_provider']
 
 
 def test_the_table_is_cached_in_the_usual_file_and_loads_back_as_a_registry_table(env):
@@ -302,7 +316,8 @@ def test_the_registry_step_is_given_the_held_table_and_the_cache_folder_of_the_a
     make_manager(held)._fetch_remote_thread()
     assert seen['cache_dir'] == os.path.join(str(env.cache_dir), REGISTRY_CACHE_DIRNAME)
     assert seen['base_url'] == env.server.registry_url
-    assert seen['base']['default_models_by_provider'] == held['default_models_by_provider']
+    assert seen['base']['model_provider_map'] == held['model_provider_map']
+    assert 'default_models_by_provider' not in seen['base']           # Decision 115: the held defaults are not passed on
     assert seen['base']['trial_daily_limit'] == 20
 
 

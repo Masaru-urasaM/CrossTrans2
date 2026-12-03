@@ -8,9 +8,12 @@ catalog, so everything downstream (validation, the cache file, `get_config()`) s
     fetch_registry_config()  ->  download the catalog, adapt it, or None  (never raises)
     registry_to_config_v2()  ->  the adapter: catalog dict in, v2 payload dict out; raises RegistryDataError
 
-The mapping follows the registry's docs/INTEGRATION.md section 5. What the registry cannot give is taken from the table
-the app already holds (`base`): `default_models_by_provider` and `trial_daily_limit` are product choices of the Worker,
-not registry data, so they are carried forward and never invented.
+The mapping follows the registry's docs/INTEGRATION.md section 5. Two fields are product choices, not registry data:
+- `default_models_by_provider` (the models a blank or Auto model field tries first) is the app's own table,
+  `DEFAULT_MODELS_BY_PROVIDER`, refreshed with every release, minus the ids the registry no longer offers (Decision 115).
+  It used to be carried forward from the held table, which kept a retired default forever: the registry answering meant
+  the Worker was never asked again, and a release's new table never replaced the cached one (DEFERRED D37).
+- `trial_daily_limit` is carried forward from the table the app already holds (`base`) and never invented.
 
 Nothing here reaches Tk, and the logs hold measurements only (counts, durations, the registry's own error class).
 """
@@ -143,13 +146,37 @@ def _hardcoded_defaults() -> Dict[str, List[str]]:
     return {name: list(models) for name, models in DEFAULT_MODELS_BY_PROVIDER.items()}
 
 
+def build_default_models(offered: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    """The app's default models per provider, without the ids the registry no longer offers (Decision 115).
+
+    `offered` maps a display name to the ids the registry lists as active or preview for that provider. The app's order
+    is kept: it is a product choice (cheap and fast first). A provider keeps its whole list when the registry offers
+    none of its defaults, or no model at all (Perplexity: known only as deprecated): an empty list would leave a blank
+    model field with nothing to try, and model rotation already moves past an id that fails. That case is logged, so
+    the next release can update `DEFAULT_MODELS_BY_PROVIDER`."""
+    defaults: Dict[str, List[str]] = {}
+    for provider, models in _hardcoded_defaults().items():
+        live = set(offered.get(provider) or ())
+        kept = [model for model in models if model in live]
+        if kept and len(kept) < len(models):
+            dropped = [model for model in models if model not in live]
+            logger.info('[Registry] defaults for %s: dropped %d id(s) the registry no longer offers: %s',
+                        provider, len(dropped), ', '.join(dropped))
+        elif not kept and live:
+            logger.warning('[Registry] defaults for %s: the registry offers none of %d, keeping them',
+                           provider, len(models))
+        defaults[provider] = kept or list(models)
+    return defaults
+
+
 def registry_to_config_v2(catalog: Any, base: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The registry catalog as a v2 `/v1/config` payload.
 
     `base` is the table the app holds now (cache or hardcoded); it supplies what the registry has no equivalent for:
-    `default_models_by_provider` (the app's hardcoded defaults when `base` has none), `trial_daily_limit` (left out
-    when `base` has none) and, for a provider whose models the registry lists none as active or preview, that
-    provider's list (the registry knows Perplexity's four models only as deprecated; its picker must not go empty).
+    `trial_daily_limit` (left out when `base` has none) and, for a provider whose models the registry lists none as
+    active or preview, that provider's list (the registry knows Perplexity's four models only as deprecated; its picker
+    must not go empty). `default_models_by_provider` is never taken from `base`: it is the app's own table, filtered by
+    what the registry offers (`build_default_models()`).
 
     Raises RegistryDataError when the result is implausible, so a bad catalog never replaces a good table."""
     base = base if isinstance(base, dict) else {}
@@ -158,11 +185,13 @@ def registry_to_config_v2(catalog: Any, base: Optional[Dict[str, Any]] = None) -
 
     model_map: Dict[str, List[str]] = {}
     vision: Dict[str, List[str]] = {}
+    registry_offered: Dict[str, List[str]] = {}
     base_map = base.get('model_provider_map') if isinstance(base.get('model_provider_map'), dict) else {}
     listed = 0
     for provider_id, display in PROVIDER_DISPLAY:
         models = chat.get(provider_id, [])
         offered = _unique([m['id'] for m in models if _status_of(m) in OFFERED_STATUSES])
+        registry_offered[display] = offered
         if offered:
             listed += 1
         else:
@@ -186,10 +215,7 @@ def registry_to_config_v2(catalog: Any, base: Optional[Dict[str, Any]] = None) -
     if not vision:
         raise RegistryDataError('no model reads images')
 
-    held = base.get('default_models_by_provider')
-    defaults = {name: list(models) for name, models in held.items() if isinstance(models, (list, tuple))}         if isinstance(held, dict) else {}
-    if not defaults:
-        defaults = _hardcoded_defaults()
+    defaults = build_default_models(registry_offered)
 
     build = catalog.get('build')
     generated = build.get('generated_at') if isinstance(build, dict) else None

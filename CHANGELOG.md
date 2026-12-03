@@ -7,6 +7,7 @@ All notable user-facing changes to **CrossTrans 2** are documented in this file.
 ### Fixed
 - **Language packs no longer need Python on your computer:** on a computer without Python, the first language pack you install downloads a private copy of Python for language packs (about 15 MB, once, from python.org, checked against a pinned checksum). A Python you already have is still used as before.
 - **Vietnamese language pack splits words again:** a newer release of its tokenizer had made the pack fall back to splitting on spaces only. If you installed the Vietnamese pack before, remove it and install it again in **Settings → Language packs**.
+- **Auto model choice no longer starts with retired models:** with a key's model left on **Auto**, CrossTrans tries the default models of the version you run and skips any the model catalogue no longer offers. Before, an installed copy could keep trying models a provider had retired (for example Anthropic's `claude-haiku-4-5` alias or SambaNova's Llama 3.3) before reaching a working one.
 
 ## [2.0.1] - 2026-11-28
 

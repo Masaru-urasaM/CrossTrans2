@@ -219,13 +219,15 @@ class RemoteConfigManager:
         return self._fetch_remote(), 'remote'
 
     def _registry_base(self) -> Dict[str, Any]:
-        """What the registry cannot supply, from the table held now (the hardcoded one when nothing else is held)."""
+        """What the registry cannot supply, from the table held now (the hardcoded one when nothing else is held).
+
+        The held default models are deliberately not passed on: with the registry the defaults are the app's own table
+        filtered by the registry (Decision 115), so a retired default held in the cache is not carried forward."""
         hardcoded = self._build_hardcoded_defaults()
         with self._config_lock:
             held = dict(self._config)
         base = {
             'model_provider_map': held.get('model_provider_map') or hardcoded['model_provider_map'],
-            'default_models_by_provider': held.get('default_models_by_provider') or hardcoded['default_models_by_provider'],
         }
         if 'trial_daily_limit' in held:
             base['trial_daily_limit'] = held['trial_daily_limit']
