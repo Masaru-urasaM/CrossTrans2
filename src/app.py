@@ -103,6 +103,10 @@ class TranslatorApp:
         if self._check_version_upgrade():
             return  # App will restart after cache clear
 
+        # Models whose provider answered that they are gone leave Auto and the model picker (Decision 116)
+        from src.core import retired_models
+        retired_models.enable()
+
         # Fetch remote model/provider config in background
         from src.core.remote_config import get_config
         get_config().fetch_remote_async()

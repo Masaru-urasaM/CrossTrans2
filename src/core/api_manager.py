@@ -14,6 +14,7 @@ from typing import Optional, List, Dict, Any, Callable, TYPE_CHECKING
 
 
 from src.core.remote_config import get_config
+from src.core import retired_models
 from src.core.model_names import takes_temperature, thinking_config
 from src.core.multimodal import MultimodalProcessor
 from src.core.text_cleanup import strip_thinking_tags
@@ -710,12 +711,20 @@ class AIAPIManager:
         auto-detected one and any rotation substitute without eight separate
         bookkeeping sites. Reasoning tags are stripped for the same reason: the
         image, screenshot and PDF-OCR callers read this result directly, without
-        passing through TranslationService.
+        passing through TranslationService. It is also where a provider's "this
+        model is gone" answer, and the next model's answer that confirms it, reach
+        `retired_models` (Decision 116).
         """
-        result = strip_thinking_tags(
-            self._route_generate_content(provider, api_key, model_name,
-                                         prompt, image_path))
+        try:
+            answer = self._route_generate_content(provider, api_key, model_name, prompt, image_path)
+        except (IncompleteGenerationError, TranslationStopped):
+            raise
+        except Exception as error:
+            retired_models.note_failure(provider, api_key, model_name, error)
+            raise
+        result = strip_thinking_tags(answer)
         self._record_attribution(model_name, provider)
+        retired_models.note_success(provider, api_key, model_name)
         return result
 
     def _route_generate_content(self, provider: str, api_key: str, model_name: str,
@@ -928,8 +937,8 @@ class AIAPIManager:
                 self._record_failed_model(api_key, provider, cached)
                 failed_set.add(cached)
 
-        # Get candidate models from remote config
-        all_models = get_config().default_models_by_provider.get(provider, [])
+        # Get candidate models from remote config, without the ones the provider retired (Decision 116)
+        all_models = retired_models.offered(provider, get_config().default_models_by_provider.get(provider, []))
         if not all_models:
             logging.debug(f"[ModelRotation] No models list for provider {provider}")
             return None
@@ -1002,8 +1011,8 @@ class AIAPIManager:
                 if _is_key_auth_failure(e):
                     raise
 
-        # Try models for this provider (from remote config, fallback to hardcoded)
-        models_to_try = get_config().default_models_by_provider.get(provider, [])
+        # Try models for this provider (from remote config, fallback to hardcoded), without the retired ones
+        models_to_try = retired_models.offered(provider, get_config().default_models_by_provider.get(provider, []))
         if not models_to_try:
             logging.warning(f"[Auto-Model] No default models for provider: {provider}")
             if attempt_errors:
@@ -1195,7 +1204,8 @@ class AIAPIManager:
                     if config_errors is not None:
                         config_errors.append(f"Auto: {AMBIGUOUS_PROVIDER_ERROR}")
                     continue
-            for candidate in defaults.get(provider, DEFAULT_MODELS_BY_PROVIDER.get(provider, [])):
+            for candidate in retired_models.offered(
+                    provider, defaults.get(provider, DEFAULT_MODELS_BY_PROVIDER.get(provider, []))):
                 expanded = dict(config, model_name=candidate)
                 yield expanded
 
@@ -1410,11 +1420,18 @@ class AIAPIManager:
     def _generate_content_multimodal(self, provider: str, api_key: str, model_name: str,
                                       prompt: str, image_paths: List[str],
                                       file_contents: Dict[str, str]) -> str:
-        """Multimodal dispatch; cleans and attributes like _generate_content."""
-        result = strip_thinking_tags(
-            self._route_generate_multimodal(provider, api_key, model_name,
-                                            prompt, image_paths, file_contents))
+        """Multimodal dispatch; cleans, attributes and reports to `retired_models` like _generate_content."""
+        try:
+            answer = self._route_generate_multimodal(provider, api_key, model_name,
+                                                     prompt, image_paths, file_contents)
+        except (IncompleteGenerationError, TranslationStopped):
+            raise
+        except Exception as error:
+            retired_models.note_failure(provider, api_key, model_name, error)
+            raise
+        result = strip_thinking_tags(answer)
         self._record_attribution(model_name, provider)
+        retired_models.note_success(provider, api_key, model_name)
         return result
 
     def _route_generate_multimodal(self, provider: str, api_key: str, model_name: str,

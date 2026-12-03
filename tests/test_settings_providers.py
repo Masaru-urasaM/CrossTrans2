@@ -7,6 +7,7 @@ tests fill in, `require_auth` a recorder, the remote configuration a fixed names
 in-memory dictionary. A test runs on a worker thread exactly as the real page does, so each one waits for
 the result the way the user would.
 """
+import json
 import threading
 import tkinter as tk
 from types import SimpleNamespace
@@ -956,3 +957,47 @@ class TestTestKeepsAuto:
         [record] = [r for r in caplog.records if getattr(r, 'event', None) == 'key_test.ok']
         assert record.data['kept_auto'] is True and record.data['model'] == 'gemini-b'
         assert KEY not in record.getMessage() and KEY not in str(record.data)
+
+
+class TestRetiredModels:
+    """Decision 116 (TODO Task 44): a model its provider retired leaves the card's model list and the models
+    Test tries for Auto; a card that names it still tests it, which is how a wrongly retired model comes back."""
+
+    @pytest.fixture
+    def retired(self, tmp_path, monkeypatch):
+        from src.core import retired_models
+
+        def install(table, defaults=None):
+            path = tmp_path / retired_models.STORE_NAME
+            path.write_text(json.dumps({'version': 1, 'retired': {
+                provider: {model: {'since': '2026-12-03', 'status': 404, 'reason': 'not_found'} for model in models}
+                for provider, models in table.items()}}), encoding='utf-8')
+            retired_models.enable(str(path))
+            served = SimpleNamespace(**{**vars(REMOTE), 'default_models_by_provider': defaults or {}})
+            monkeypatch.setattr(module, 'get_config', lambda: served)
+        yield install
+        retired_models.disable()
+
+    def test_the_model_list_leaves_out_a_retired_model(self, make, retired):
+        retired({'Groq': ['llama-a']})
+        page, host = make(keys=[entry(KEY2, '', 'Groq')])
+        assert page.cards[0].model.models == ['Auto', 'llama-b']
+
+    def test_auto_test_starts_with_the_defaults_left_and_keeps_auto(self, make, use, retired):
+        retired({'Google': ['gemini-a']}, defaults={'Google': ['gemini-a', 'gemini-b']})
+        manager = use(FakeManager(works={('Google', 'gemini-b')}))
+        page, host = make(keys=[entry(KEY, '', 'Google')])
+        card = page.cards[0]
+        page.test_card(card)
+        finish_test(page, card)
+        assert manager.calls[0] == ('Google', 'gemini-b', KEY)
+        assert card.values() == ('Google', 'Auto', KEY)                  # gemini-b is a default Auto still tries
+
+    def test_a_retired_model_named_on_the_card_is_still_tested(self, make, use, retired):
+        retired({'Google': ['gemini-a']}, defaults={'Google': ['gemini-a', 'gemini-b']})
+        manager = use(FakeManager(works={('Google', 'gemini-a')}))
+        page, host = make(keys=[entry(KEY, 'gemini-a', 'Google')])
+        card = page.cards[0]
+        page.test_card(card)
+        finish_test(page, card)
+        assert manager.calls == [('Google', 'gemini-a', KEY)]

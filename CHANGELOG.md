@@ -4,6 +4,9 @@ All notable user-facing changes to **CrossTrans 2** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Retired models are dropped automatically:** when a provider answers that a model no longer exists or has been retired, and the same key then works with another model of that provider, CrossTrans stops trying that model with **Auto** and leaves it out of the model list in **Settings → API keys**. Failures that are not about the model (network, rate limits, server errors, key or billing problems) never drop a model. A dropped model you type on a key card is still tried, and it comes back if it answers.
+
 ### Fixed
 - **Language packs no longer need Python on your computer:** on a computer without Python, the first language pack you install downloads a private copy of Python for language packs (about 15 MB, once, from python.org, checked against a pinned checksum). A Python you already have is still used as before.
 - **Vietnamese language pack splits words again:** a newer release of its tokenizer had made the pack fall back to splitting on spaces only. If you installed the Vietnamese pack before, remove it and install it again in **Settings → Language packs**.

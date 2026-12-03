@@ -23,6 +23,7 @@ from typing import Callable, List, Optional, Tuple
 from src.constants import SETTINGS_KEY_SAVE_MS
 from src.core import key_testing as kt
 from src.core import model_names
+from src.core import retired_models
 from src.core.key_usage import KeyUsage, TTL
 from src.ui import i18n
 from src.core.api_manager import AIAPIManager
@@ -365,7 +366,8 @@ class ProvidersPage(SettingsPage):
         key = entry.get('api_key') or ''
         card = KeyCard(self.keys_box, number=len(self.cards), provider=entry.get('provider') or AUTO,
                        model=entry.get('model_name') or '', key=key, providers=remote.providers_list,
-                       model_map=remote.model_provider_map, on_edited=self._card_edited, on_test=self.test_card,
+                       model_map=retired_models.without_retired(remote.model_provider_map),
+                       on_edited=self._card_edited, on_test=self.test_card,
                        on_remove=self.remove_card, on_reveal=self.reveal_clicked, serial=self._serial,
                        status=('', kt.MUTED))
         card.key_id = entry.get('id')
@@ -803,14 +805,16 @@ class ProvidersPage(SettingsPage):
             card.set_status(NO_KEY, kt.WARNING)
             return
         remote = get_config()
-        combinations = kt.plan(provider, model, key, remote.model_provider_map, remote.api_key_patterns,
-                               remote.default_models_by_provider)
+        # Auto tries the defaults without the retired models, like a real call; the full map stays in the plan,
+        # so a retired model named on the card is still tried and restored if it answers (Decision 116)
+        defaults = retired_models.without_retired(remote.default_models_by_provider)
+        combinations = kt.plan(provider, model, key, remote.model_provider_map, remote.api_key_patterns, defaults)
         if not combinations:
             card.set_status(NO_MODEL, kt.WARNING)
             return
         card.set_testing(True)
         card.set_status(kt.progress_text(1, len(combinations), 'connect'))
-        started, defaults = time.monotonic(), remote.default_models_by_provider
+        started = time.monotonic()
 
         def work(progress, cancelled):
             return kt.run(AIAPIManager(), combinations, key, progress=progress, cancelled=cancelled,
