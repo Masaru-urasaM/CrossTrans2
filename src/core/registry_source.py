@@ -19,9 +19,12 @@ Nothing here reaches Tk, and the logs hold measurements only (counts, durations,
 """
 import logging
 import time
+import urllib.error
+import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.model_registry_client import ModelRegistryClient
+from src.core.ssl_pinning import get_ssl_context_for_url
 
 logger = logging.getLogger(__name__)
 
@@ -235,6 +238,22 @@ def registry_to_config_v2(catalog: Any, base: Optional[Dict[str, Any]] = None) -
     return config
 
 
+def _verified_transport(url: str, headers: Dict[str, str], timeout: float) -> Tuple[int, Dict[str, str], bytes]:
+    """HTTP(S) transport for ModelRegistryClient using a fresh OS-trust-store SSL context on HTTPS."""
+    req = urllib.request.Request(url, headers=headers, method='GET')
+    ssl_context = get_ssl_context_for_url(url) if url.lower().startswith('https://') else None
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context) as resp:
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+    except urllib.error.HTTPError as exc:
+        body = b''
+        try:
+            body = exc.read()
+        except Exception:  # noqa: BLE001
+            pass
+        return exc.code, {k.lower(): v for k, v in (exc.headers.items() if exc.headers else [])}, body
+
+
 def fetch_registry_config(cache_dir: str, base_url: str, base: Optional[Dict[str, Any]] = None,
                           transport: Any = None, timeout: Optional[float] = None) -> Optional[Dict[str, Any]]:
     """Download the catalog and adapt it; None when that is not possible. Never raises.
@@ -250,9 +269,7 @@ def fetch_registry_config(cache_dir: str, base_url: str, base: Optional[Dict[str
     if not cache_dir:
         raise ValueError('cache_dir is required: the registry client must never fall back to the temp folder')
     started = time.monotonic()
-    options: Dict[str, Any] = {}
-    if transport is not None:
-        options['transport'] = transport
+    options: Dict[str, Any] = {'transport': transport if transport is not None else _verified_transport}
     if timeout is not None:
         options['timeout'] = timeout
     try:

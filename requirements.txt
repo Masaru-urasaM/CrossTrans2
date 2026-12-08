@@ -23,6 +23,7 @@ windnd>=1.0.7
 pypdf>=7.0.1  # Text extraction from PDFs (successor of the deprecated PyPDF2)
 PyMuPDF>=1.24.3  # Scanned PDF OCR; "import pymupdf" needs 1.24.3 or newer
 pykakasi>=2.2.1  # Furigana: offline kanji-to-hiragana conversion
+truststore==0.10.5  # Verify TLS certificates via Windows' native trust store (AuthRoot auto-update, corporate CAs)
 
 # Windows Hello authentication (OPTIONAL - requires Visual Studio Build Tools to compile)
 # Skip if you don't need fingerprint/face recognition - app will use password fallback

@@ -246,3 +246,36 @@ def test_check_exe_icon_verifies_all_dpi_frames_and_catches_stale_payloads(tmp_p
     incomplete = {k: v for k, v in frames.items() if k != 256}
     errors = bundle.check_exe_icon(make_pe(incomplete), root=tmp_path)
     assert any('256' in err for err in errors)
+
+
+def test_spec_and_bundle_verifier_require_truststore_for_os_tls_verification():
+    from pathlib import Path
+    spec = (Path(__file__).resolve().parents[1] / 'CrossTrans.spec').read_text(encoding='utf-8')
+    assert "'truststore'" in spec
+    assert "'truststore._windows'" in spec
+    assert {'src.core.ssl_pinning', 'src.core.pack_runtime'} <= bundle.ESSENTIAL_MODULES
+    assert {'truststore', 'truststore._windows'} <= bundle.ESSENTIAL_THIRD_PARTY_MODULES
+
+
+def test_check_modules_fails_when_truststore_is_missing_from_pyz(tmp_path):
+    import marshal
+    from types import SimpleNamespace
+
+    (tmp_path / 'main.py').write_text('x = 1\n', encoding='utf-8')
+    main_code = compile(b'x = 1\n', 'main.py', 'exec', dont_inherit=True, optimize=1)
+
+    class FakePyz:
+        def __init__(self, toc):
+            self.toc = toc
+
+        def extract(self, name):
+            raise AssertionError(f'unexpected extract({name})')
+
+    reader = SimpleNamespace(
+        toc={'app.pyz', 'main'},
+        open_embedded_archive=lambda _name: FakePyz({'truststore'}),
+        extract=lambda name: marshal.dumps(main_code) if name == 'main' else b'',
+    )
+    _checked, errors = bundle.check_modules(reader, root=tmp_path)
+    assert 'Missing required bundled module: truststore._windows' in errors
+    assert 'Missing required bundled module: truststore' not in errors

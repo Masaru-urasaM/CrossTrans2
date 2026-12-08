@@ -30,7 +30,9 @@ ESSENTIAL_MODULES.update({'src.core.audio_media', 'src.core.audio_service', 'src
                           'src.ui.audio_controller', 'src.ui.settings.audio_settings',
                           'src.utils.logging_setup', 'src.utils.diagnostics', 'src.ui.diagnostics_dialog',
                           'src.core.result_status', 'src.core.selection_capture',
-                          'src.core.registry_source', 'src.core.model_registry_client'})
+                          'src.core.registry_source', 'src.core.model_registry_client',
+                          'src.core.ssl_pinning', 'src.core.pack_runtime'})
+ESSENTIAL_THIRD_PARTY_MODULES = {'truststore', 'truststore._windows'}
 BRAND_ASSETS = (
     'src/assets/CrossTrans.ico',
     'src/assets/CrossTrans.png',
@@ -169,6 +171,8 @@ def check_modules(reader, root=ROOT):
         checked.append(module)
     for module in sorted(ESSENTIAL_MODULES - set(checked)):
         errors.append(f'Missing required module: {module}')
+    for module in sorted(ESSENTIAL_THIRD_PARTY_MODULES - set(pyz.toc)):
+        errors.append(f'Missing required bundled module: {module}')
     if 'main' not in reader.toc:
         errors.append('Missing entry script: main')
     else:

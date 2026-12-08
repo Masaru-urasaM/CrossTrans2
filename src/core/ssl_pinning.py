@@ -1,17 +1,23 @@
 """
-SSL Certificate Pinning for API calls.
-Provides enhanced security by enforcing TLS 1.2+ and certificate verification.
+SSL context factory for HTTPS calls (Decision 117).
+Verifies certificates through the OS trust store (`truststore`) and enforces TLS 1.2+.
 """
-import ssl
 import logging
+import ssl
 from typing import Optional
 from urllib.parse import urlparse
 
+import truststore
+
 
 def create_pinned_ssl_context(hostname: Optional[str] = None) -> ssl.SSLContext:
-    """Create a secure SSL context with certificate pinning.
+    """Create a fresh SSL context backed by the OS trust store.
 
     Features:
+    - Native OS certificate verification via ``truststore`` (on Windows, delegates to
+      CryptoAPI at handshake time so Automatic Root Certificates Update fetches missing
+      trusted roots on demand and newly added system/enterprise roots apply without
+      restarting the app)
     - TLS 1.2 minimum version (disables TLS 1.0/1.1)
     - Certificate verification enabled
     - Hostname checking enabled
@@ -22,8 +28,8 @@ def create_pinned_ssl_context(hostname: Optional[str] = None) -> ssl.SSLContext:
     Returns:
         Configured ssl.SSLContext
     """
-    # Create context with strong defaults
-    context = ssl.create_default_context()
+    # Fresh OS-backed context on every call so we never reuse an OpenSSL snapshot
+    context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
     # Enable hostname checking
     context.check_hostname = True

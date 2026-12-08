@@ -8,6 +8,7 @@ import hashlib
 import io
 import os
 import re
+import ssl
 import subprocess
 import sys
 import urllib.error
@@ -16,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import truststore
 
 from src.core import nlp_manager as nm
 from src.core import pack_catalog, pack_runtime
@@ -67,12 +69,13 @@ def rt(monkeypatch, tmp_path):
     monkeypatch.setattr(pack_runtime, 'RUNTIMES', {MINOR: runtime})
     monkeypatch.setattr(pack_runtime, 'PIP', pip)
     state = type('State', (), {})()
-    state.runtime, state.pip, state.urls, state.commands = runtime, pip, [], []
+    state.runtime, state.pip, state.urls, state.calls, state.commands = runtime, pip, [], [], []
     state.payloads = {runtime.url: ZIP, pip.url: WHEEL}
     state.install_code, state.check_output = 0, 'OK\n'
 
     def fake_urlopen(url, *args, **kwargs):
         state.urls.append(url)
+        state.calls.append((url, kwargs))
         payload = state.payloads[url]
         if isinstance(payload, BaseException):
             raise payload
@@ -177,6 +180,31 @@ class TestEnsure:
         rt.payloads[rt.runtime.url] = ZIP + b'0' * 4096
         python, error = pack_runtime.ensure()
         assert python is None and 'larger than expected' in error and entries(rt.home) == []
+
+    def test_downloads_use_fresh_truststore_contexts(self, rt):
+        python, error = pack_runtime.ensure()
+        assert python and error == ''
+        assert len(rt.calls) == 2
+        contexts = [kwargs.get('context') for _url, kwargs in rt.calls]
+        for ctx in contexts:
+            assert isinstance(ctx, truststore.SSLContext)
+            assert ctx.verify_mode == ssl.CERT_REQUIRED
+            assert ctx.check_hostname is True
+            assert ctx.minimum_version == ssl.TLSVersion.TLSv1_2
+        assert contexts[0] is not contexts[1]
+
+    @pytest.mark.parametrize('failure', [
+        urllib.error.URLError(ssl.SSLCertVerificationError('CERTIFICATE_VERIFY_FAILED')),
+        urllib.error.URLError(ssl.SSLCertVerificationError('証明書チェーンは処理されましたが、信頼されていないルート証明書で終了しました。')),
+        ssl.SSLError('handshake failure'),
+    ])
+    def test_a_certificate_failure_leaves_nothing_and_is_explained_as_a_certificate_problem(self, rt, failure):
+        rt.payloads[rt.runtime.url] = failure
+        python, error = pack_runtime.ensure()
+        assert python is None and entries(rt.home) == []
+        explanation = pack_catalog.explain_failure(error)
+        assert 'certificate' in explanation.lower()
+        assert 'internet connection' not in explanation.lower()
 
     def test_a_network_failure_is_explained_as_a_download_problem(self, rt):
         rt.payloads[rt.runtime.url] = urllib.error.URLError('getaddrinfo failed')

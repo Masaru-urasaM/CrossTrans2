@@ -1,5 +1,5 @@
 # Exact versions of every package (including transitive ones) that the full test suite was run against
-# on 2026-11-11, Python 3.14.2 on Windows (Pillow and ttkbootstrap: 2026-11-13, CHANGELOG Phase 20).
+# on 2026-11-11, Python 3.14.2 on Windows (Pillow and ttkbootstrap: 2026-11-13, Phase 20; truststore: 2026-12-08, Phase 71).
 # Use with the requirements files:
 #     python -m pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
 # Regenerate after a deliberate upgrade and a full test run:
@@ -48,6 +48,7 @@ setuptools==84.2.1
 six==1.17.0
 tabulate==0.10.0
 tkinterdnd2==0.6.4
+truststore==0.10.5
 ttkbootstrap==2.2.4
 typing_extensions==4.16.0
 windnd==1.0.7

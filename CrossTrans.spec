@@ -61,6 +61,11 @@ a = Analysis(
         # and falls back to the Worker, so a missing module would otherwise go unnoticed.
         'src.core.registry_source',
         'src.core.model_registry_client',
+        # Native OS certificate verification (Decision 117): truststore imports _windows conditionally on platform.system().
+        'truststore',
+        'truststore._api',
+        'truststore._windows',
+        'truststore._ssl_constants',
         # Other dependencies
         'keyboard',
         'packaging',

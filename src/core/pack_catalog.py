@@ -163,6 +163,12 @@ def explain_failure(error: str) -> str:
                 "using them, then try again.")
     if _has(text, r'no space left', r'not enough space', r'disk full'):
         return "There is not enough free disk space."
+    if _has(text, r'certificate verify failed', r'certificate_verify_failed',
+            r'could not verify the certificate', r'sslcertverificationerror',
+            r'certificate chain policy error', r'untrusted root'):
+        return ("Windows could not verify the download server's certificate. "
+                "Check that Windows trusts your network's certificate or try another network, "
+                "then restart CrossTrans and try again.")
     if _has(text, r'connection', r'network', r'timed? ?out', r'getaddrinfo', r'name resolution', r'\bssl\b',
             r'proxy', r'could not find a version', r'no matching distribution'):
         return "CrossTrans could not download the packages. Check your internet connection, then try again."

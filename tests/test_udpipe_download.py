@@ -12,8 +12,10 @@ import urllib.error
 import urllib.request
 
 import pytest
+import truststore
 
 from src.core import nlp_manager as nm
+from src.core import pack_catalog
 
 NAME = "english-ewt-ud-2.5"
 PAYLOAD = b"udpipe-model-bytes" * 4096
@@ -79,13 +81,24 @@ class TestVerifiedDownload:
         assert (tmp_path / f"{NAME}.udpipe").read_bytes() == PAYLOAD
         assert leftovers(tmp_path) == [f"{NAME}.udpipe"]
 
-    def test_the_request_uses_the_default_verifying_context(self, net):
+    def test_the_request_uses_a_fresh_truststore_context(self, net, tmp_path):
         download()
         assert len(net.calls) == 1
         url, _args, kwargs = net.calls[0]
         assert url == nm.UDPIPE_MODEL_URLS[NAME]
-        assert "context" not in kwargs  # urllib then builds its own certificate-verifying context
+        ctx = kwargs.get("context")
+        assert isinstance(ctx, truststore.SSLContext)
+        assert isinstance(ctx, ssl.SSLContext)
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.check_hostname is True
+        assert ctx.minimum_version == ssl.TLSVersion.TLSv1_2
         assert kwargs.get("timeout")
+
+        # A second download builds a fresh context (never reusing urllib's stale global opener)
+        (tmp_path / f"{NAME}.udpipe").unlink()
+        download()
+        assert len(net.calls) == 2
+        assert net.calls[1][2]["context"] is not ctx
 
     def test_a_checksum_mismatch_installs_nothing(self, net, tmp_path):
         net.responder = lambda: FakeResponse(PAYLOAD + b"tampered")
@@ -133,6 +146,20 @@ class TestCertificateFailures:
         assert len(net.calls) == 1
         assert "certificate" in error.lower()
         assert leftovers(tmp_path) == []
+
+    def test_a_localized_windows_certificate_error_is_explained_as_a_certificate_problem(self, net, tmp_path):
+        # truststore raises SSLCertVerificationError with Windows FormatMessageW text in the OS locale
+        net.responder = lambda: urllib.error.URLError(
+            ssl.SSLCertVerificationError(
+                "証明書チェーンは処理されましたが、信頼プロバイダーによって信頼されていないルート証明書で終了しました。"
+            )
+        )
+        ok, error = download()
+        assert ok is False
+        assert leftovers(tmp_path) == []
+        explanation = pack_catalog.explain_failure(error)
+        assert "certificate" in explanation.lower()
+        assert "internet connection" not in explanation.lower()
 
     def test_a_plain_network_error_reports_the_cause(self, net, tmp_path):
         net.responder = lambda: urllib.error.URLError("no route to host")

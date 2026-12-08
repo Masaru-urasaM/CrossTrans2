@@ -21,6 +21,7 @@ from typing import Dict, List, Optional, Callable, Tuple
 from dataclasses import dataclass
 
 from src.core import lang_id, pack_runtime
+from src.core.ssl_pinning import get_ssl_context_for_url
 from src.product import profile_dir
 
 
@@ -1168,10 +1169,12 @@ class NLPManager:
     def _download_udpipe_model(self, model_name: str) -> Tuple[bool, str]:
         """Download a UDPipe model from the LINDAT repository.
 
-        The server certificate is always verified: there is no unverified retry, because the model file
-        is parsed by a native library. The bytes are written to a temporary file, checked against the
-        pinned SHA-256 and only then renamed, so an interrupted or tampered download never leaves a model
-        behind.
+        The server certificate is always verified through a fresh OS-trust-store context
+        (``get_ssl_context_for_url``, Decision 117): there is no unverified retry, because the
+        model file is parsed by a native library, and passing an explicit context avoids
+        ``urllib``'s process-global opener reusing a stale OpenSSL trust snapshot. The bytes are
+        written to a temporary file, checked against the pinned SHA-256 and only then renamed,
+        so an interrupted or tampered download never leaves a model behind.
 
         Args:
             model_name: UDPipe model name (e.g., "english-ewt-ud-2.5")
@@ -1210,7 +1213,8 @@ class NLPManager:
             logging.info(f"Downloading UDPipe model from: {url}")
             digest = hashlib.sha256()
             received = 0
-            with urllib.request.urlopen(url, timeout=UDPIPE_DOWNLOAD_TIMEOUT) as response, \
+            ssl_context = get_ssl_context_for_url(url)
+            with urllib.request.urlopen(url, timeout=UDPIPE_DOWNLOAD_TIMEOUT, context=ssl_context) as response, \
                     open(part_path, 'wb') as out_file:
                 while True:
                     chunk = response.read(1 << 20)

@@ -651,3 +651,46 @@ def test_logs_hold_measurements_only(server, tmp_path, caplog, catalog):
     assert 'providers=14' in text and 'duration_ms=' in text and 'HTTP 500' in text
     assert not [name for name in names if name in text]
     assert not [token for token in ('sk-', 'AIza', 'Bearer', 'gsk_') if token in text]
+
+
+def test_default_transport_uses_a_fresh_truststore_context_for_https(monkeypatch):
+    import io
+    import ssl
+    import urllib.error
+    import urllib.request
+    import truststore
+
+    seen = []
+
+    class FakeResp(io.BytesIO):
+        status = 200
+        headers = {'ETag': '"v1"'}
+
+    def fake_urlopen(req, timeout=None, context=None):
+        seen.append((req.full_url, timeout, context))
+        if req.full_url.endswith('/304'):
+            raise urllib.error.HTTPError(req.full_url, 304, 'Not Modified', {'ETag': '"v1"'}, io.BytesIO(b''))
+        return FakeResp(b'{}')
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+
+    status1, headers1, body1 = registry_source._verified_transport('https://models.masaru.uk/v1/catalog', {'Accept': 'application/json'}, 10.0)
+    status2, headers2, body2 = registry_source._verified_transport('https://models.masaru.uk/304', {}, 5.0)
+    status3, _headers3, _body3 = registry_source._verified_transport('http://127.0.0.1:8080/v1/catalog', {}, 5.0)
+
+    assert (status1, headers1, body1) == (200, {'etag': '"v1"'}, b'{}')
+    assert (status2, headers2, body2) == (304, {'etag': '"v1"'}, b'')
+    assert status3 == 200
+
+    ctx1, ctx2, ctx3 = seen[0][2], seen[1][2], seen[2][2]
+    assert isinstance(ctx1, truststore.SSLContext) and ctx1.verify_mode == ssl.CERT_REQUIRED and ctx1.check_hostname is True
+    assert isinstance(ctx2, truststore.SSLContext) and ctx2 is not ctx1
+    assert ctx3 is None
+
+
+def test_fetch_registry_config_passes_verified_transport_by_default(server, tmp_path, monkeypatch):
+    made = []
+    real = registry_source.ModelRegistryClient
+    monkeypatch.setattr(registry_source, 'ModelRegistryClient', lambda **kw: (made.append(kw), real(**kw))[1])
+    fetch_registry_config(str(tmp_path / 'cache'), server.registry_url)
+    assert made[0]['transport'] is registry_source._verified_transport

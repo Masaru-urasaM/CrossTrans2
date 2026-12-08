@@ -289,10 +289,41 @@ class TestExplainFailure:
         ('ERROR: Could not find a version that satisfies the requirement foo', 'could not download'),
         ('Read timed out.', 'could not download'),
         ('Failed to establish a new connection', 'could not download'),
-        ('SSL: CERTIFICATE_VERIFY_FAILED', 'could not download'),
     ])
     def test_the_classes(self, error, needle):
         assert needle in pc.explain_failure(error)
+
+    @pytest.mark.parametrize('error', [
+        ('Could not verify the certificate of the language model server, so nothing was downloaded. '
+         "Check that Windows trusts your network's certificate, or try another network. "
+         '([SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain (_ssl.c:1085))'),
+        ('Could not verify the certificate of the language model server, so nothing was downloaded. '
+         '(証明書チェーンは処理されましたが、信頼プロバイダーによって信頼されていないルート証明書で終了しました。)'),
+        'Could not prepare Python for language packs: Could not verify the certificate of the download server (untrusted)',
+        "SSLError(SSLCertVerificationError('証明書チェーンエラー'))",
+        'SSL: CERTIFICATE_VERIFY_FAILED',
+        'Certificate chain policy error 0x800b0109 [0]',
+    ])
+    def test_certificate_failures_are_not_misreported_as_internet_errors(self, error):
+        explained = pc.explain_failure(error)
+        assert 'certificate' in explained.lower()
+        assert 'restart crosstrans' in explained.lower()
+        assert 'internet connection' not in explained.lower()
+
+    def test_certificate_failure_notice_translates_cleanly_to_japanese(self, monkeypatch):
+        from src.ui import i18n
+        monkeypatch.setattr(i18n, '_language', 'ja')
+        real_error = (
+            'Could not verify the certificate of the language model server, so nothing was downloaded. '
+            '([SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain)'
+        )
+        kind, notice = pc.result_notice(pc.INSTALL, [pc.PackOutcome('English', False, False, real_error)])
+        assert kind == pc.DANGER
+        translated = i18n.tr(notice)
+        assert '証明書' in translated
+        assert 'CrossTransを再起動' in translated
+        assert 'Windows could not verify' not in translated
+        assert 'Could not install' not in translated
 
     def test_an_unknown_error_is_its_first_line(self):
         assert pc.explain_failure('\n\nsomething odd happened\nsecond line') == 'something odd happened'

@@ -18,13 +18,16 @@ import hashlib
 import logging
 import os
 import shutil
+import ssl
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 import uuid
 import zipfile
 from typing import Callable, NamedTuple, Optional, Tuple
 
+from src.core.ssl_pinning import get_ssl_context_for_url
 from src.product import profile_dir
 from src.utils.log_events import log_event
 
@@ -111,11 +114,13 @@ def is_runtime(path: Optional[str]) -> bool:
 
 
 def _download(item: Download, path: str) -> None:
-    """Fetch `item` to `path`, checking its size and SHA-256; a mismatch raises and leaves no file."""
+    """Fetch `item` to `path` over verified OS-store TLS, checking size and SHA-256."""
     digest = hashlib.sha256()
     received = 0
     try:
-        with urllib.request.urlopen(item.url, timeout=DOWNLOAD_TIMEOUT) as response, open(path, 'wb') as out:
+        ssl_context = get_ssl_context_for_url(item.url)
+        with urllib.request.urlopen(item.url, timeout=DOWNLOAD_TIMEOUT, context=ssl_context) as response, \
+                open(path, 'wb') as out:
             while True:
                 chunk = response.read(1 << 20)
                 if not chunk:
@@ -127,6 +132,13 @@ def _download(item: Download, path: str) -> None:
                 out.write(chunk)
         if digest.hexdigest() != item.sha256:
             raise RuntimeError(f'{os.path.basename(item.url)} did not match its checksum, so it was discarded.')
+    except (ssl.SSLError, urllib.error.URLError) as error:
+        if os.path.exists(path):
+            os.remove(path)
+        reason = error.reason if isinstance(error, urllib.error.URLError) else error
+        if isinstance(reason, ssl.SSLError):
+            raise RuntimeError(f"Could not verify the certificate of the download server ({reason})") from error
+        raise
     except BaseException:
         if os.path.exists(path):
             os.remove(path)
