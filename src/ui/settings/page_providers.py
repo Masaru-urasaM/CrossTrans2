@@ -50,6 +50,8 @@ DELETE_MESSAGE = ('Every key is removed from this computer. Translation needs a 
 NO_KEY = 'Paste a key first.'
 NO_MODEL = 'There is no model to try for this provider. Pick a model.'
 TEST_FAILED_TO_RUN = 'The test could not run.'
+# A card the application switched to Auto (Decision 116, step b); each sentence is a catalog entry.
+MODEL_SET_TO_AUTO = 'Model set to Auto: {model} is not available. Press Test to check what it can read.'
 CAPABILITIES = (('vision', 'Reads images', 'No image reading yet'),
                 ('file', 'Reads files', 'No file reading yet'),
                 ('audio', 'Reads audio', 'No audio reading yet'))
@@ -694,6 +696,30 @@ class ProvidersPage(SettingsPage):
         if announce:
             self.changed('api_keys')
             self.host.api_changed()
+
+    # --- a model its provider no longer offers (Decision 116, step b) ---------------------------------------
+    def flush_edits(self) -> None:
+        """Save what was typed and not saved yet, before the application changes the saved keys itself."""
+        self._cancel_save()
+        self._save_if_changed()
+
+    def show_auto_resets(self, resets) -> None:
+        """Show what the application just saved (`retired_cards.Reset`): each card it switched is on Model = Auto
+        with a note under the key, and nothing is left to save."""
+        shown = False
+        for reset in resets:
+            before = (reset.before.get('provider') or AUTO, (reset.before.get('model_name') or '').strip(),
+                      (reset.before.get('api_key') or '').strip())
+            card = next((each for each in self.cards if each.values() == before), None)
+            if card is None:
+                continue
+            card.apply_result(reset.after.get('provider') or AUTO, AUTO)
+            card.key_id = reset.after.get('id') or card.key_id
+            card.set_status(MODEL_SET_TO_AUTO.format(model=before[1]), kt.WARNING)
+            shown = True
+        if shown:
+            self._saved_rows = self._rows()
+            self._draw_capabilities()
 
     def _on_destroy(self, event=None) -> None:
         if event is not None and event.widget is not self.body:

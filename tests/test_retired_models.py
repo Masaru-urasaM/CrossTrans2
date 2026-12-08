@@ -445,3 +445,136 @@ def test_the_settings_test_retires_and_a_named_test_restores(api):
 def test_a_retired_model_still_routes_to_its_provider(api):
     retire('Groq', 'groq-c', answered='groq-b')
     assert api._identify_provider('groq-c', KEY) == 'Groq'              # model_provider_map is not filtered
+
+
+# --------------------------------------------------------------------------- #
+# Step (b): confirmations reach the listeners (the application switches cards)
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def heard(store):
+    received = []
+    rm.subscribe(received.append)
+    return received
+
+
+def test_a_new_retirement_is_reported_with_the_keys_digest_only(store, heard):
+    retire('Groq', 'groq-a', answered='groq-b')
+    assert heard == [rm.Confirmation('Groq', 'groq-a', rm.key_digest(KEY), True)]
+    assert KEY not in repr(heard)
+
+
+def test_a_model_retired_earlier_is_reported_again_but_logged_once(store, heard, caplog):
+    retire('Groq', 'groq-a', answered='groq-b')
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        retire('Groq', 'groq-a', answered='groq-b')
+    assert len(heard) == 2 and not events(caplog, 'model.retired')
+
+
+def test_an_unlisted_model_is_reported_but_not_retired(store, heard):
+    rm.note_failure('Groq', KEY, 'groq-alias', gone('groq-alias'))
+    rm.note_success('Groq', KEY, 'groq-b')
+    assert heard == [rm.Confirmation('Groq', 'groq-alias', rm.key_digest(KEY), False)]
+    assert rm.retired() == {} and not store.path.exists()
+
+
+def test_nothing_is_reported_without_a_confirmation(store, heard):
+    rm.note_failure('Groq', KEY, 'groq-a', gone('groq-a'))
+    rm.note_failure('Groq', KEY, 'groq-b', gone('groq-b'))              # an outage: no answer at all
+    rm.note_failure('Google', KEY, 'gem-a', gone('gem-a'))
+    rm.note_success('Google', KEY, 'gem-a')                             # the same model answered after all
+    rm.note_failure('Google', KEY, 'gem-b', gone('gem-b'))
+    store.clock[0] += rm.CONFIRM_WINDOW + 1
+    rm.note_success('Google', KEY, 'gem-c')                             # too late
+    assert heard == []
+
+
+def test_a_failing_listener_neither_breaks_the_call_nor_the_others(store, heard, caplog):
+    def broken(confirmation):
+        raise RuntimeError('listener fixture')
+    rm.subscribe(broken)
+    later = []
+    rm.subscribe(later.append)
+    with caplog.at_level(logging.ERROR):
+        retire('Groq', 'groq-a', answered='groq-b')
+    assert len(heard) == 1 and len(later) == 1 and rm.is_retired('Groq', 'groq-a')
+    assert any('a listener failed' in record.getMessage() for record in caplog.records)
+
+
+def test_listeners_are_called_outside_the_stores_lock(store):
+    import threading
+    other_thread_got_the_lock = []
+
+    def listener(confirmation):
+        def grab():
+            if rm._store.lock.acquire(timeout=1):
+                rm._store.lock.release()
+                other_thread_got_the_lock.append(True)
+        worker = threading.Thread(target=grab)
+        worker.start()
+        worker.join()
+    rm.subscribe(listener)
+    retire('Groq', 'groq-a', answered='groq-b')
+    assert other_thread_got_the_lock == [True]
+
+
+def test_unsubscribe_and_disable_stop_the_reports(store):
+    received = []
+    unsubscribe = rm.subscribe(received.append)
+    unsubscribe()
+    unsubscribe()                                                       # twice is harmless
+    retire('Groq', 'groq-a', answered='groq-b')
+    later = []
+    rm.subscribe(later.append)
+    rm.disable()
+    rm.enable(str(store.path))
+    retire('Groq', 'groq-b', answered='groq-c')
+    assert received == [] and later == []
+
+
+def test_the_digest_ignores_surrounding_spaces_and_tells_keys_apart():
+    assert rm.key_digest(f'  {KEY} ') == rm.key_digest(KEY) != rm.key_digest(OTHER_KEY)
+    assert KEY not in rm.key_digest(KEY)
+
+
+# --------------------------------------------------------------------------- #
+# Step (b): with rotation off, a card's "model gone" answer still tries the defaults
+# --------------------------------------------------------------------------- #
+def test_with_rotation_off_a_cards_gone_model_still_reaches_a_default(api, heard):
+    api.configure(keys('groq-a'), model_rotation_enabled=False)
+    api.gone = {'groq-a'}
+    assert api.translate('Prompt') == 'Answer'
+    assert api.calls == ['groq-a', 'groq-b'] and rm.is_retired('Groq', 'groq-a')
+    assert heard == [rm.Confirmation('Groq', 'groq-a', rm.key_digest(KEY), True)]
+
+
+def test_with_rotation_off_other_failures_still_move_to_the_next_key(api):
+    api.configure(keys('groq-a') + [{'api_key': OTHER_KEY, 'provider': 'Groq', 'model_name': 'groq-c'}],
+                  model_rotation_enabled=False)
+    api.down = {'groq-a'}
+    assert api.translate('Prompt') == 'Answer'
+    assert api.calls == ['groq-a', 'groq-c']                            # no rotation on the first key
+
+
+def test_with_rotation_off_a_gone_image_model_reaches_a_default(api, monkeypatch):
+    from src.core.multimodal import MultimodalProcessor
+    monkeypatch.setattr(MultimodalProcessor, 'is_vision_capable', staticmethod(lambda model, provider: True))
+    api.configure([dict(keys('groq-a')[0], vision_capable=True)], model_rotation_enabled=False)
+    api.gone = {'groq-a'}
+    assert api.translate_image('Prompt', 'fixture.png') == 'Answer'
+    assert api.calls == ['groq-a', 'groq-b'] and rm.is_retired('Groq', 'groq-a')
+
+
+def test_with_rotation_off_a_gone_multimodal_model_reaches_a_default(api):
+    api.configure(keys('groq-a'), model_rotation_enabled=False)
+    api.gone = {'groq-a'}
+    assert api.translate_multimodal('Prompt', file_contents={'notes.txt': 'text'}) == 'Answer'
+    assert api.calls == ['groq-a', 'groq-b'] and rm.is_retired('Groq', 'groq-a')
+
+
+def test_a_default_auto_tried_is_not_rotated_twice(api):
+    api.configure(keys(), model_rotation_enabled=False)                 # Auto: the defaults are expanded
+    api.gone, api.down = {'groq-a'}, {'groq-b'}
+    with pytest.raises(Exception):
+        api.translate_multimodal('Prompt', file_contents={'notes.txt': 'text'})
+    assert api.calls == ['groq-a', 'groq-b']                            # groq-b once: no forced rotation

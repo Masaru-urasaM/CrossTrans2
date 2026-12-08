@@ -18,6 +18,9 @@ every start (DEFERRED D11). This module lets the app drop such an id by itself:
   retired id that answers again (typed by hand, or tried because every default was retired) is restored.
 - The list is `retired_models.json` beside `models_config.json`. Neither it nor the log holds a key; the key is
   hashed in memory only to tell one key's suspicions from another's.
+- Every confirmation is also reported to the `subscribe()`d listeners (step b): the application switches the key
+  cards that name the model with that key to Auto (`retired_cards`). That includes a model retired earlier and a
+  model the lists no longer offer (`listed=False`, not written to the file): the card fails either way.
 - Off until `enable()`, which the app calls at start, so tests and tools never write the file by accident.
 """
 import hashlib
@@ -28,7 +31,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from src.utils.log_events import log_event
 
@@ -52,12 +55,24 @@ logger = logging.getLogger(__name__)
 Suspicion = Tuple[float, Optional[int], str]      # (monotonic time, HTTP status, reason)
 
 
+class Confirmation(NamedTuple):
+    """A key was told `model` is gone and then reached another model of `provider`."""
+    provider: str
+    model: str
+    key_digest: str             # `key_digest()` of the key; the key itself never leaves the call
+    listed: bool                # whether the provider's lists offer the id (only then is it retired)
+
+
+Listener = Callable[[Confirmation], None]
+
+
 class _Store:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.path: Optional[str] = None
         self.retired: Dict[str, Dict[str, dict]] = {}                 # provider -> {model: record}
         self.suspects: Dict[Tuple[str, str], Dict[str, Suspicion]] = {}  # (key digest, provider) -> {model: ...}
+        self.listeners: List[Listener] = []
         self.clock = time.monotonic
 
 
@@ -94,15 +109,29 @@ def enable(path: Optional[str] = None) -> None:
 
 
 def disable() -> None:
-    """Stop learning and filtering, and forget what was loaded (the file stays)."""
+    """Stop learning and filtering, and forget what was loaded and who listened (the file stays)."""
     with _store.lock:
         _store.path = None
         _store.retired = {}
         _store.suspects.clear()
+        _store.listeners.clear()
 
 
 def is_enabled() -> bool:
     return _store.path is not None
+
+
+def subscribe(listener: Listener) -> Callable[[], None]:
+    """Call `listener(confirmation)` for every confirmation, from the thread that made the call: a listener that
+    touches the UI must only queue (Decision 43). Returns the function that unsubscribes it."""
+    with _store.lock:
+        _store.listeners.append(listener)
+
+    def unsubscribe() -> None:
+        with _store.lock:
+            if listener in _store.listeners:
+                _store.listeners.remove(listener)
+    return unsubscribe
 
 
 def retired() -> Dict[str, Dict[str, dict]]:
@@ -142,19 +171,20 @@ def note_failure(provider: str, api_key: str, model: str, error: BaseException) 
     if reason is None:
         return
     with _store.lock:
-        pending = _store.suspects.setdefault((_digest(api_key), provider), {})
+        pending = _store.suspects.setdefault((key_digest(api_key), provider), {})
         pending[model] = (_store.clock(), getattr(error, 'code', None), reason)
 
 
 def note_success(provider: str, api_key: str, model: str) -> None:
-    """`model` answered with this key: restore it if it was retired, and retire the models this key was just
-    told are gone, when this provider's lists offer them."""
+    """`model` answered with this key: restore it if it was retired, retire the models this key was just told are
+    gone when this provider's lists offer them, and report every such confirmation to the listeners."""
     if _store.path is None or not provider or not model or not api_key:
         return
-    slot = (_digest(api_key), provider)
+    slot = (key_digest(api_key), provider)
     # The served lists are read before taking the store's lock, never under it: the configuration has a lock of
     # its own. A suspicion that arrives in between is dropped, which only retires less.
     lists = _offered_ids(provider) if slot in _store.suspects else set()
+    confirmations: List[Confirmation] = []
     with _store.lock:
         changed = False
         if model in _store.retired.get(provider, {}):
@@ -165,23 +195,33 @@ def note_success(provider: str, api_key: str, model: str) -> None:
             log_event('API', 'model.unretired', level=logging.WARNING, provider=provider, model=model)
         pending = _store.suspects.pop(slot, {})
         pending.pop(model, None)
-        if pending:
-            now = _store.clock()
-            for gone, (seen, status, reason) in pending.items():
-                if now - seen > CONFIRM_WINDOW or gone not in lists or gone in _store.retired.get(provider, {}):
-                    continue
-                _store.retired.setdefault(provider, {})[gone] = {
-                    'since': datetime.now(timezone.utc).strftime('%Y-%m-%d'), 'status': status, 'reason': reason}
-                changed = True
-                log_event('API', 'model.retired', level=logging.WARNING, provider=provider, model=gone,
-                          status=status, reason=reason, answered=model)
+        now = _store.clock()
+        for gone, (seen, status, reason) in pending.items():
+            if now - seen > CONFIRM_WINDOW:
+                continue
+            listed = gone in lists
+            confirmations.append(Confirmation(provider, gone, slot[0], listed))
+            if not listed or gone in _store.retired.get(provider, {}):
+                continue
+            _store.retired.setdefault(provider, {})[gone] = {
+                'since': datetime.now(timezone.utc).strftime('%Y-%m-%d'), 'status': status, 'reason': reason}
+            changed = True
+            log_event('API', 'model.retired', level=logging.WARNING, provider=provider, model=gone,
+                      status=status, reason=reason, answered=model)
         if changed:
             _save()
+        listeners = list(_store.listeners)
+    for confirmation in confirmations:            # outside the lock: a listener may read the store
+        for listener in listeners:
+            try:
+                listener(confirmation)
+            except Exception:
+                logger.exception('[RetiredModels] a listener failed')
 
 
-def _digest(api_key: str) -> str:
+def key_digest(api_key: str) -> str:
     """Tells keys apart in memory; never written anywhere."""
-    return hashlib.sha256(api_key.encode('utf-8')).hexdigest()
+    return hashlib.sha256(api_key.strip().encode('utf-8')).hexdigest()
 
 
 def _current_lists() -> Tuple[Mapping[str, Sequence[str]], Mapping[str, Sequence[str]]]:

@@ -903,17 +903,29 @@ class AIAPIManager:
             )
         return self._generate_content(provider, api_key, model_name, prompt, image_path)
 
+    def _card_model_gone(self, config: Dict[str, Any], model_name: str, error: Exception) -> bool:
+        """Whether a key card that names `model_name` was just told the model is not available. A model Auto put
+        in its place does not count (`_configs_with_models` yields a new dict for those and the saved one for a
+        named model): Auto's next defaults are tried anyway."""
+        if not model_name or not any(config is saved for saved in self.api_configs):
+            return False
+        return retired_models.gone_reason(error, model_name) is not None
+
     def _try_model_rotation(self, api_key: str, provider: str, failed_model: str,
                             prompt: str, *,
                             image_path: Optional[str] = None,
                             image_paths: Optional[List[str]] = None,
                             file_contents: Optional[Dict[str, str]] = None,
-                            require_vision: bool = False) -> Optional[str]:
+                            require_vision: bool = False, gone: bool = False) -> Optional[str]:
         """Try other models for the same provider+key before falling back to next key.
+
+        `gone`: the provider answered that the card's model is not available (`_card_model_gone`). Then the
+        provider's defaults are tried even with rotation off: the model will not come back, and the answer of
+        another model is what lets `retired_models` switch the card to Auto (Decision 116, step b).
 
         Returns translation result if a working model is found, None otherwise.
         """
-        if not self.model_rotation_enabled:
+        if not self.model_rotation_enabled and not gone:
             return None
 
         self._record_failed_model(api_key, provider, failed_model)
@@ -1167,7 +1179,8 @@ class AIAPIManager:
                 rotation_result = None
                 if model_name and not _is_key_auth_failure(e):
                     rotation_result = self._try_model_rotation(
-                        api_key, target_provider, model_name, prompt
+                        api_key, target_provider, model_name, prompt,
+                        gone=self._card_model_gone(config, model_name, e)
                     )
                 if rotation_result is not None:
                     if self.health_manager:
@@ -1289,7 +1302,8 @@ class AIAPIManager:
                 # Try model rotation before moving to next key
                 rotation_result = self._try_model_rotation(
                     api_key, target_provider, model_name, prompt,
-                    image_path=image_path, require_vision=True
+                    image_path=image_path, require_vision=True,
+                    gone=self._card_model_gone(item['config'], model_name, e)
                 )
                 if rotation_result is not None:
                     if self.health_manager:
@@ -1404,7 +1418,8 @@ class AIAPIManager:
                 rotation_result = self._try_model_rotation(
                     api_key, target_provider, model_name, prompt,
                     image_paths=image_paths, file_contents=file_contents,
-                    require_vision=needs_vision
+                    require_vision=needs_vision,
+                    gone=self._card_model_gone(item['config'], model_name, e)
                 )
                 if rotation_result is not None:
                     if self.health_manager:

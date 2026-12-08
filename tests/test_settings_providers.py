@@ -1001,3 +1001,31 @@ class TestRetiredModels:
         page.test_card(card)
         finish_test(page, card)
         assert manager.calls == [('Google', 'gemini-a', KEY)]
+
+    def test_a_switch_the_application_made_is_shown_with_a_note_and_nothing_is_left_to_save(self, make):
+        from src.core.retired_cards import Reset
+        from src.core.retired_models import Confirmation, key_digest
+        page, host = make(keys=[entry(KEY, 'gemini-b', 'Google'), entry(KEY2, 'llama-a', 'Groq')])
+        before = {'api_key': KEY2, 'model_name': 'llama-a', 'provider': 'Groq'}
+        reset = Reset(1, before, dict(before, model_name=''), Confirmation('Groq', 'llama-a', key_digest(KEY2), True))
+        page.show_auto_resets([reset])
+        first, second = page.cards
+        assert second.values() == ('Groq', 'Auto', KEY2)
+        assert second.status == module.MODEL_SET_TO_AUTO.format(model='llama-a') and second.tone == kt.WARNING
+        assert first.values() == ('Google', 'gemini-b', KEY) and first.status == ''
+        assert page._rows() == page._saved_rows
+
+    def test_a_reset_for_a_card_no_longer_shown_is_ignored(self, make):
+        from src.core.retired_cards import Reset
+        from src.core.retired_models import Confirmation, key_digest
+        page, host = make(keys=[entry(KEY, 'gemini-b', 'Google')])
+        before = {'api_key': KEY2, 'model_name': 'llama-a', 'provider': 'Groq'}
+        page.show_auto_resets([Reset(0, before, dict(before, model_name=''),
+                                     Confirmation('Groq', 'llama-a', key_digest(KEY2), True))])
+        assert page.cards[0].values() == ('Google', 'gemini-b', KEY) and page.cards[0].status == ''
+
+    def test_flush_edits_saves_what_was_typed(self, make):
+        page, host = make(keys=[entry(KEY, 'gemini-b', 'Google')])
+        page.cards[0].model.set('gemini-a')
+        page.flush_edits()
+        assert saved(host)[0]['model_name'] == 'gemini-a'

@@ -3669,5 +3669,17 @@
   },
   "Setting up pip for language packs": {
     "ja": "言語パック用のpipを準備中"
+  },
+  "{provider} answered that {model} is not available. {key} now uses Auto.": {
+    "ja": "{provider}から「{model}は利用できない」との応答がありました。{key}のモデルを自動にしました。",
+    "translate": [
+      "key"
+    ]
+  },
+  "Model set to Auto: {model} is not available. Press Test to check what it can read.": {
+    "ja": "モデルを自動にしました：{model}は利用できません。テストを押すと、読み取れる内容を確認できます。"
+  },
+  "Model set to Auto: {model} is not available.": {
+    "ja": "モデルを自動にしました：{model}は利用できません。"
   }
 }

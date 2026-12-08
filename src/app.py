@@ -48,7 +48,7 @@ from src.ui.dialogs import APIErrorDialog
 from src.ui.history_dialog import HistoryDialog
 from src.ui.toast import ToastManager
 from src.ui.quick_translate import QuickTranslateManager, fill_source_row, is_error_text
-from src.core import furigana, lang_id, language_prefs
+from src.core import furigana, lang_id, language_prefs, retired_cards
 from src.core.source_marker import ROW_ASK, ROW_CHANGE, language_label, source_row
 from src.ui.ruby_text import MAX_ANNOTATE_CHARS, RubyText, insert_output
 from src.ui.tray import TrayManager, get_resource_path
@@ -87,6 +87,12 @@ READING_PANE_LABEL = "Reading"
 SECOND_INSTANCE_TOAST = "CrossTrans is already running"
 SECOND_INSTANCE_TOAST_MS = 2000
 
+# Shown once per key card switched to Auto because its provider answered that the card's model is not available
+# (Decision 116, step b). Neutral wording: a typo or a model the key may not use gets the same answer as a retired
+# model. `{key}` is the card's title, which the catalog entry translates.
+RETIRED_CARD_TOAST = '{provider} answered that {model} is not available. {key} now uses Auto.'
+RETIRED_TOAST_MS = 8000
+
 
 class TranslatorApp:
     """Main application class."""
@@ -106,6 +112,9 @@ class TranslatorApp:
         # Models whose provider answered that they are gone leave Auto and the model picker (Decision 116)
         from src.core import retired_models
         retired_models.enable()
+        # ...and a key card that names such a model switches to Auto; workers only queue (Decision 43)
+        self.retirement_events = queue.SimpleQueue()
+        retired_models.subscribe(self.retirement_events.put)
 
         # Fetch remote model/provider config in background
         from src.core.remote_config import get_config
@@ -1990,13 +1999,7 @@ class TranslatorApp:
 
         def on_api_change():
             """Called when API keys change; refresh configured providers and capabilities."""
-            self.translation_service.reconfigure()
-            # Refresh attachment area in case API capabilities changed
-            self._refresh_attachment_area()
-            # Refresh tray menu to show/hide screenshot hotkey based on vision capability
-            self._refresh_tray_menu()
-            # An audio key decides whether the open audio panel offers One-step
-            self._sync_audio_panel()
+            self._api_keys_changed()
 
         self.hotkey_manager.suspended = False
         self.settings_window = SettingsWindow(
@@ -2238,6 +2241,64 @@ class TranslatorApp:
         logging.info("Application shutdown complete")
         os._exit(0)
 
+    def _api_keys_changed(self):
+        """The saved API keys or what they can do changed: refresh what depends on them."""
+        self.translation_service.reconfigure()
+        # Refresh attachment area in case API capabilities changed
+        self._refresh_attachment_area()
+        # Refresh tray menu to show/hide screenshot hotkey based on vision capability
+        self._refresh_tray_menu()
+        # An audio key decides whether the open audio panel offers One-step
+        self._sync_audio_panel()
+
+    def _open_providers_page(self):
+        """Settings > API keys when it is open and built, else None."""
+        settings = getattr(self, 'settings_window', None)
+        try:
+            if settings is None or not settings.window.winfo_exists():
+                return None
+            page = settings.pages.get('providers')
+            if page is None or not getattr(page, '_built', False) or not page.body.winfo_exists():
+                return None
+        except (tk.TclError, AttributeError):
+            return None
+        return page
+
+    def _apply_retirements(self):
+        """Switch the key cards whose model their provider answered is not available to Model = Auto, and say so
+        once per card (Decision 116, step b). On the UI thread: `retired_models` only queues confirmations."""
+        events = getattr(self, 'retirement_events', None)
+        confirmations = []
+        while events is not None:
+            try:
+                confirmations.append(events.get_nowait())
+            except queue.Empty:
+                break
+        if not confirmations:
+            return
+        page = self._open_providers_page()
+        if page is not None:
+            page.flush_edits()                  # what was typed is saved first, so the change builds on it
+        manager = self.translation_service.api_manager
+        updated, resets = retired_cards.plan_resets(self.config.get_api_keys(), confirmations,
+                                                    manager._identify_provider, manager._detect_provider_from_key)
+        if not resets:
+            return
+        self.config.set_api_keys(updated)
+        self.config._auto_update_toggles()      # image and file reading follow the flags, as the page's save does
+        self.config.save()
+        if page is not None:
+            saved = self.config.get_api_keys()  # a Provider named on a row gives it a new id (key_identity)
+            page.show_auto_resets([reset._replace(after=saved[reset.index]) for reset in resets])
+        self._api_keys_changed()
+        for reset in resets:
+            confirmation = reset.confirmation
+            log_event('API', 'key.model_auto', level=logging.WARNING, key_slot=reset.index + 1,
+                      provider=confirmation.provider, model=confirmation.model, listed=confirmation.listed)
+            card = 'Primary key' if reset.index == 0 else f'Backup key {reset.index}'
+            self.toast.show_info(tr(RETIRED_CARD_TOAST, provider=confirmation.provider, model=confirmation.model,
+                                    key=card), duration=RETIRED_TOAST_MS)
+
     def _check_queue(self):
         """Check translation queue for results with error handling."""
         if isinstance(getattr(self.translation_service, 'key_usage_events', None), queue.SimpleQueue):
@@ -2247,6 +2308,10 @@ class TranslatorApp:
                     providers = settings.pages.get('providers')
                     if providers is not None and hasattr(providers, 'refresh_usage'):
                         providers.refresh_usage()
+        try:
+            self._apply_retirements()
+        except Exception:
+            logging.exception('[API] switching key cards to Auto failed')
         try:
             while True:
                 # Queue item format: (original, translated, target_lang, trial_info, furigana_text)
