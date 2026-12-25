@@ -2,7 +2,7 @@
 
 All notable user-facing changes to **CrossTrans 2** are documented in this file.
 
-## [Unreleased]
+## [2.0.2] - 2026-12-25
 
 ### Added
 - **Retired models are dropped automatically:** when a provider answers that a model no longer exists or has been retired, and the same key then works with another model of that provider, CrossTrans stops trying that model with **Auto** and leaves it out of the model list in **Settings → API keys**. A key card set to a model its provider says is not available switches to **Auto**, and a notice tells you once; that translation still goes through, because CrossTrans then tries the provider's default models with the same key, even with model rotation off. The card's image and file results are cleared with the old model: if no other key has them, Screenshot OCR, image attachments and file reading stay off until you press **Test** on that card. Failures that are not about the model (network, rate limits, server errors, key or billing problems) never drop a model or change a card. A dropped model you type on a key card again is still tried, and it comes back if it answers.

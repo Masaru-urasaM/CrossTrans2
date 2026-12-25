@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory=$true)][string]$SourceExe,
     [Parameter(Mandatory=$true)][string]$Compiler,
     [string]$OutputDirectory,
-    [string]$AppVersion = "2.0.1"
+    [string]$AppVersion = "2.0.2"
 )
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot

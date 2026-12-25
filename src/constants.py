@@ -7,7 +7,7 @@ Constants and configuration values for CrossTrans.
 """
 
 # ============== VERSION ==============
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 APP_NAME = APP_ID
 GITHUB_REPO = REPOSITORY
 FEEDBACK_URL = f"https://github.com/{GITHUB_REPO}/issues/new"
