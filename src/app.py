@@ -159,6 +159,7 @@ class TranslatorApp:
         self._capture_loading_events = queue.SimpleQueue()
         self._source_hwnd = None
         self._last_external_hwnd = None
+        self._replace_blocked = False       # the text shown came from the clipboard, not from a selection
         self.hotkey_manager = HotkeyManager(self.config, self._on_hotkey_translate)
         self.file_processor = FileProcessor(self.translation_service.api_manager)
 
@@ -200,7 +201,9 @@ class TranslatorApp:
             on_re_translate=self._on_quick_translate_retranslate,
             on_custom_prompt_send=self._on_quick_translate_custom_prompt_send,
             on_choose_source=self._on_quick_translate_choose_source,
-            on_dismiss=self._on_quick_translate_dismissed
+            on_dismiss=self._on_quick_translate_dismissed,
+            on_translate_clipboard=self._on_quick_translate_clipboard,
+            on_screenshot=self._on_quick_translate_screenshot
         )
         from src.ui.audio_controller import AudioController
         self.audio_controller = AudioController(self)
@@ -402,6 +405,7 @@ class TranslatorApp:
         # Do NOT open show_loading() until selection capture succeeds, so Tk never steals
         # foreground focus from Excel or other apps before Ctrl+C completes (Task 38).
         self._prepare_external_source_hwnd()
+        self._replace_blocked = False
         self.quick_translate_manager.capture_mouse_position()
 
         loading_queue = getattr(self, '_capture_loading_events', None)
@@ -495,6 +499,7 @@ class TranslatorApp:
     def _on_screenshot_hotkey(self):
         """Handle screenshot hotkey press (Win+Alt+S)."""
         self._translation_tasks().cancel()
+        self._replace_blocked = False
         self.screenshot_handler.handle_hotkey()
 
     def _cleanup_pending_screenshot(self):
@@ -548,9 +553,40 @@ class TranslatorApp:
         self.quick_translate_manager.show(translated, target_lang, trial_info, original,
                                           furigana_text=furigana_text, is_grammar=is_grammar,
                                           model_info=model_info, source_lang=source_lang,
+                                          **({} if self._replace_allowed() else {'allow_replace': False}),
                                           **({'audio_result': True, 'on_audio_play': on_audio_play} if audio_result else {}))
         if not is_grammar:
             self._note_first_translation(translated)
+
+    def _replace_allowed(self) -> bool:
+        """May Replace paste into the source window? Not into a terminal: it would type the translation into the
+        command line. Not after the app copied the text by itself or the text came from the clipboard either."""
+        if (getattr(self, '_replace_blocked', False)
+                or getattr(self.translation_service, 'selection_source', '') == 'auto_copy'):
+            return False
+        hwnd = getattr(self, '_source_hwnd', None)
+        if not hwnd:
+            return True
+        from src.core.selection_capture import is_terminal_window
+        return not is_terminal_window(hwnd)
+
+    def _on_quick_translate_clipboard(self, text: str):
+        """The failed capture's "Translate clipboard text": the text the popup previewed, not a new read."""
+        if not text or not text.strip():
+            return
+        target = self.current_target_lang
+        self._replace_blocked = True
+        if self.quick_translate_manager._is_grammar:
+            self.quick_translate_manager.show_loading(target, loading_text='Fixing grammar')
+            self._start_translation_task(lambda: self.translation_service.do_grammar_fix(text=text), target)
+            return
+        self.quick_translate_manager.show_loading(target)
+        self._start_translation_task(
+            lambda: self.translation_service.do_translate_or_fix(target, text=text), target)
+
+    def _on_quick_translate_screenshot(self):
+        self.close_quick_translate()
+        self._on_screenshot_hotkey()
 
     def _note_first_translation(self, translated):
         welcome = getattr(self, 'onboarding', None)
@@ -2206,6 +2242,8 @@ class TranslatorApp:
             self.hotkey_manager.cleanup()
         except Exception as e:
             logging.error(f"Error cleaning up hotkeys: {e}")
+        from src.core.clipboard_watch import watcher
+        watcher.stop()
 
         # Stop drop handler
         try:
@@ -2470,6 +2508,8 @@ class TranslatorApp:
 
         # Start hotkey manager thread (registers hotkeys internally)
         self.hotkey_manager.start()
+        from src.core.clipboard_watch import watcher
+        watcher.start()
         self.hotkey_manager._ready_event.wait(timeout=2.0)  # Wait for hotkeys to be registered
 
         # Setup tray icon - use non-blocking approach

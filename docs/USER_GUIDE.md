@@ -133,7 +133,8 @@ Quick Translate lets you translate text in **any Windows application** without s
 ### Tips for Microsoft Excel & Tricky Desktop Apps
 CrossTrans 2 uses a resilient 4-step capture pipeline designed to work smoothly with apps like **Microsoft Excel** (both single/multi-cell selection and in-cell / Formula Bar editing), **Adobe Acrobat**, **VS Code**, and **Electron apps**:
 - When holding `Win + Alt + V/E/J/C`, just release the keys normally — CrossTrans waits briefly for modifier keys to clear before reading your selection so Excel's Alt-keytips don't intercept the capture.
-- If a specialized app (e.g., an elevated Administrator window or DRM viewer) blocks automated copy, simply press **`Ctrl + C`** manually and then press the translate shortcut — CrossTrans can translate straight from your selection/clipboard.
+- **Terminals and apps that copy as soon as you select** (Claude Code, PuTTY, VS Code's terminal with copy on selection): CrossTrans uses the text the app has just copied and sends no key. In Windows Terminal, Console windows and Git Bash it otherwise sends `Ctrl + Insert`; PuTTY, WezTerm and Alacritty receive no key. None of these terminals ever receives `Ctrl + C`, which could interrupt or close the running program. **Replace** is not offered for text from them.
+- If an app (e.g., an elevated Administrator window or DRM viewer) blocks automated copy, the popup offers **Translate clipboard text**, with a preview of what it would send, and **Screenshot Translate**. Copy the text yourself first if the preview shows something else, then press the shortcut again.
 
 ---
 
@@ -335,7 +336,7 @@ Open **Settings → About** to check your version, update CrossTrans 2, or expor
 
 ### Quick Translate says *"No text selected"* in a specific app
 - Ensure the text is actually highlighted before pressing the shortcut.
-- Some apps (certain PDF viewers, remote desktop sessions, or protected fields) block automated copy shortcuts. Press **`Ctrl + C`** first, then press the translate shortcut.
+- Some apps (certain PDF viewers, remote desktop sessions, or protected fields) block automated copy shortcuts. Copy the text yourself, press the translate shortcut, and choose **Translate clipboard text**, or use **Screenshot Translate**.
 - In **Microsoft Excel**, either select a cell normally or highlight text inside the Formula Bar, then press the shortcut and release the keys cleanly.
 
 ### Translation returns an error (401, 403, 429, or *"Choose Provider"*)

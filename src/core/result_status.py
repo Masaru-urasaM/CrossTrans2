@@ -18,14 +18,18 @@ class FailureText(str):
             even when the displayed string has been localized.
         status_kind: 'error' for failures or 'notice' for calm informational notices
             (cooldown, empty prompt, nothing to re-translate).
+        clipboard_text: What the clipboard held when a selection could not be read, for the
+            popup to offer; '' when there is nothing to offer. Never logged.
     """
 
     is_error: bool = True
 
-    def __new__(cls, text: str, *, raw_reason: str = '', kind: str = 'error'):
+    def __new__(cls, text: str, *, raw_reason: str = '', kind: str = 'error',
+                clipboard_text: str = ''):
         value = super().__new__(cls, text)
         value.raw_reason = raw_reason or str(text)
         value.status_kind = kind
+        value.clipboard_text = clipboard_text
         return value
 
 

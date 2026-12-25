@@ -3684,5 +3684,14 @@
   },
   "Windows could not verify the download server's certificate. Check that Windows trusts your network's certificate or try another network, then restart CrossTrans and try again.": {
     "ja": "ダウンロードサーバーの証明書をWindowsで確認できませんでした。ネットワークの証明書がWindowsで信頼されているか確認するか、別のネットワークをお試しください。その後、CrossTransを再起動してもう一度お試しください。"
+  },
+  "Translate clipboard text": {
+    "ja": "クリップボードの文章を翻訳"
+  },
+  "Screenshot Translate": {
+    "ja": "画面を撮影して翻訳"
+  },
+  "Clipboard ({count} characters): {preview}": {
+    "ja": "クリップボード（{count}文字）：{preview}"
   }
 }

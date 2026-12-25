@@ -38,6 +38,11 @@ def _has(text: str, *patterns: str) -> bool:
     return any(re.search(pattern, text) for pattern in patterns)
 
 
+def is_capture_failure(text: str) -> bool:
+    """The selection could not be read from the active app: other ways to get the text help."""
+    return str(text).startswith('No text received')
+
+
 def _explain_single(text: str) -> ErrorHelp:
     """Classify a single normalized (lowercased) failure notice."""
     if _has(text, r'please wait a moment'):

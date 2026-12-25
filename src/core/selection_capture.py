@@ -9,6 +9,10 @@ Solves three Windows-wide failure modes without per-application hacks:
 3. Tracking `GetClipboardSequenceNumber()` instead of wiping the clipboard with
    `EmptyClipboard()` avoids breaking Excel's OLE clipboard/copy state, while
    retrying `OpenClipboard()` handles transient locks from Excel and Clipboard History.
+
+Two rules come before the copy key (Decision 118): text the app copied by itself when the user selected
+it is used as it is (`clipboard_watch`), and a terminal window never receives Ctrl+C, which interrupts or
+closes the program running in it when that program has no selection.
 """
 import ctypes
 from ctypes import wintypes
@@ -18,10 +22,12 @@ import time
 from typing import Callable, Optional, Sequence, Tuple
 
 from src.core.clipboard import ClipboardManager
+from src.core.clipboard_watch import watcher as clipboard_watcher
 from src.core.translation_task import TranslationStopped, check_current
 from src.utils.log_events import log_event
 
 INPUT_KEYBOARD = 1
+KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 
 # Unassigned virtual key code used by Windows automation tools (AutoHotkey / PowerToys)
@@ -31,6 +37,7 @@ VK_MENU_MASK = 0xE8
 VK_SHIFT = 0x10
 VK_CONTROL = 0x11
 VK_MENU = 0x12
+VK_INSERT = 0x2D
 VK_C = 0x43
 VK_V = 0x56
 VK_LWIN = 0x5B
@@ -55,6 +62,28 @@ NON_CTRL_MODIFIER_VKS = (
     VK_LMENU, VK_RMENU,
     VK_LSHIFT, VK_RSHIFT,
 )
+
+
+# Terminals, by window class or program: the one copy key each may receive, None for no key at all.
+# Ctrl+Insert never interrupts. PuTTY and WezTerm copy on selection and would overwrite the clipboard with
+# older or empty text; Alacritty has no Ctrl+Insert binding.
+TERMINAL_CLASSES = {
+    'cascadia_hosting_window_class': VK_INSERT,     # Windows Terminal
+    'consolewindowclass': VK_INSERT,
+    'mintty': VK_INSERT,                            # Git Bash
+    'putty': None,
+    'org.wezfurlong.wezterm': None,
+}
+TERMINAL_PROGRAMS = {
+    'windowsterminal.exe': VK_INSERT,
+    'mintty.exe': VK_INSERT,
+    'putty.exe': None,
+    'wezterm-gui.exe': None,
+    'alacritty.exe': None,
+}
+# One wait for a terminal's single key: long enough for a copy the program itself has already started.
+TERMINAL_WAIT = 1.2
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
 class _KEYBDINPUT(ctypes.Structure):
@@ -174,16 +203,18 @@ def send_ctrl_combo(vk: int, user32=None, release_held_modifiers: bool = True) -
                     events.append((mod_vk, KEYEVENTF_KEYUP))
             except Exception:
                 break
+    # Without the extended flag Insert is the numeric keypad's key.
+    extended = KEYEVENTF_EXTENDEDKEY if int(vk) == VK_INSERT else 0
     events.extend([
         (VK_CONTROL, 0),
-        (int(vk), 0),
-        (int(vk), KEYEVENTF_KEYUP),
+        (int(vk), extended),
+        (int(vk), extended | KEYEVENTF_KEYUP),
         (VK_CONTROL, KEYEVENTF_KEYUP),
     ])
     accepted = send_key_events(events, user32=api)
     if 0 < accepted < len(events):
         # Never leave Ctrl logically stuck down after a partial SendInput delivery.
-        send_key_events(((int(vk), KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP)), user32=api)
+        send_key_events(((int(vk), extended | KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP)), user32=api)
     return accepted
 
 
@@ -194,6 +225,67 @@ def window_pid(hwnd: int, user32=None) -> int:
     pid = wintypes.DWORD(0)
     api.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
     return int(pid.value)
+
+
+def _process_name(pid: int) -> str:
+    kernel32 = ctypes.WinDLL('kernel32')
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return ''
+    try:
+        size = wintypes.DWORD(1024)
+        path = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+            return ''
+        return os.path.basename(path.value)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def describe_window(hwnd: int, user32=None, process_name: Callable[[int], str] = _process_name) -> Tuple[str, str]:
+    """`(program file name, window class)` of a window; '' for what Windows does not tell."""
+    api = user32 if user32 is not None else _default_user32()
+    program = window_class = ''
+    if hwnd:
+        try:
+            buffer = ctypes.create_unicode_buffer(256)
+            api.GetClassNameW(int(hwnd), buffer, 256)
+            window_class = buffer.value
+        except Exception as exc:
+            logging.debug("[Capture] Window class unavailable: %s", exc)
+        try:
+            pid = window_pid(hwnd, user32=api)
+            program = process_name(pid) if pid else ''
+        except Exception as exc:
+            logging.debug("[Capture] Process name unavailable: %s", exc)
+    return program, window_class
+
+
+def terminal_copy_key(program: str, window_class: str) -> Tuple[bool, Optional[int]]:
+    """`(is a known terminal, the copy key it may receive)`."""
+    for table, name in ((TERMINAL_CLASSES, window_class), (TERMINAL_PROGRAMS, program)):
+        if name.lower() in table:
+            return True, table[name.lower()]
+    return False, None
+
+
+def is_terminal_window(hwnd: int, user32=None) -> bool:
+    return terminal_copy_key(*describe_window(hwnd, user32=user32))[0]
+
+
+def read_auto_copied(hwnd: int, clipboard=ClipboardManager, user32=None, watcher=clipboard_watcher) -> Optional[str]:
+    """The text window `hwnd` copied by itself for the current selection, or None. Sends no key."""
+    before = clipboard.get_sequence_number(user32=user32)
+    if not watcher.auto_copied(hwnd, before) or clipboard.is_private():
+        return None
+    text = clipboard.get_text()
+    if clipboard.get_sequence_number(user32=user32) != before:
+        return None
+    return text if text and text.strip() else None
 
 
 def is_own_window(hwnd: int, own_pid: Optional[int] = None, user32=None) -> bool:
@@ -255,8 +347,12 @@ def capture_selected_text(
     check: Optional[Callable[[], None]] = check_current,
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    watcher=clipboard_watcher,
+    report: Optional[dict] = None,
 ) -> Tuple[Optional[str], bool]:
     """Capture the active window's selection without wiping the clipboard first.
+
+    `report`, when given, receives `source` ('auto_copy', 'copy_key' or '') and `terminal`.
 
     Returns:
         `(text_or_none, copy_failed)` where `copy_failed` is True if Win32 input/clipboard
@@ -278,7 +374,30 @@ def capture_selected_text(
         released = True
         logging.debug("[Capture] Modifier release check skipped: %s", exc)
 
-    original_clipboard = clipboard.save_clipboard()
+    api = user32 if user32 is not None else _default_user32()
+    try:
+        hwnd = int(api.GetForegroundWindow() or 0)
+    except Exception:
+        hwnd = 0
+    program, window_class = describe_window(hwnd, user32=api)
+    terminal, copy_key = terminal_copy_key(program, window_class)
+    report = {} if report is None else report
+    report.update(source='', terminal=terminal)
+
+    auto_text = read_auto_copied(hwnd, clipboard=clipboard, user32=user32, watcher=watcher)
+    if auto_text:
+        report['source'] = 'auto_copy'
+        log_event('Capture', 'selection', ok=True, source='auto_copy', terminal=terminal, attempts=0,
+                  wait_mod_ms=wait_mod_ms, ms=round((monotonic() - started) * 1000), chars=len(auto_text))
+        return auto_text, False
+
+    if terminal:
+        attempts, base_wait = (0 if copy_key is None else 1), TERMINAL_WAIT
+    else:
+        copy_key = VK_C
+
+    original_clipboard = clipboard.save_clipboard() if attempts else None
+    read_sequence = 0
 
     try:
         for attempt in range(attempts):
@@ -286,7 +405,7 @@ def capture_selected_text(
                 if check is not None:
                     check()
                 seq_before = clipboard.get_sequence_number(user32=user32)
-                accepted = send_ctrl_combo(VK_C, user32=user32, release_held_modifiers=True)
+                accepted = send_ctrl_combo(copy_key, user32=user32, release_held_modifiers=True)
                 if accepted == 0:
                     copy_failed = True
 
@@ -311,11 +430,13 @@ def capture_selected_text(
                     if check is not None:
                         check()
                     new_text = clipboard.get_text()
+                    read_sequence = clipboard.get_sequence_number(user32=user32)
                     if new_text and new_text.strip():
+                        report['source'] = 'copy_key'
                         total_ms = round((monotonic() - started) * 1000)
                         log_event(
                             'Capture', 'selection',
-                            ok=True, attempts=attempt + 1, wait_mod_ms=wait_mod_ms,
+                            ok=True, source='copy_key', terminal=terminal, attempts=attempt + 1, wait_mod_ms=wait_mod_ms,
                             modifiers_released=released, seq_changed=True,
                             ms=total_ms, chars=len(new_text),
                         )
@@ -332,9 +453,13 @@ def capture_selected_text(
             'Capture', 'selection', level=logging.WARNING,
             ok=False, attempts=attempts, wait_mod_ms=wait_mod_ms,
             modifiers_released=released, seq_changed=any_seq_changed,
-            copy_failed=copy_failed, ms=total_ms,
+            copy_failed=copy_failed, ms=total_ms, terminal=terminal,
+            process=program, window_class=window_class,
         )
         return None, copy_failed
     finally:
-        if any_seq_changed and original_clipboard is not None:
+        # Put the user's clipboard back, unless something newer than what we read is on it.
+        if (any_seq_changed and original_clipboard is not None
+                and clipboard.get_sequence_number(user32=user32) == read_sequence):
             clipboard.restore_clipboard(original_clipboard)
+            watcher.note_own_write(clipboard.get_sequence_number(user32=user32))

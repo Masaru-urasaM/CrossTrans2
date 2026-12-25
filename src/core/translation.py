@@ -573,21 +573,35 @@ STRICT RULES (DO NOT include these rules in your response):
 
     def _capture_selected_text(self) -> Optional[str]:
         from src.core.selection_capture import capture_selected_text
-        text, copy_failed = capture_selected_text(clipboard=ClipboardManager)
+        report = {}
+        text, copy_failed = capture_selected_text(clipboard=ClipboardManager, report=report)
         self._selection_copy_failed = copy_failed
+        self._selection_in_terminal = report.get('terminal', False)
+        self.selection_source = report.get('source', '')
+        # Text the popup can offer when the selection could not be read (never a password manager's)
+        self._clipboard_offer = '' if text or ClipboardManager.is_private() else ClipboardManager.get_text()
         return text
+
+    def _selection_failure_notice(self):
+        offer = getattr(self, '_clipboard_offer', '')
+        return FailureText(self._selection_failure(), clipboard_text=offer if offer.strip() else '')
 
     def _selection_failure(self):
         if getattr(self, '_selection_copy_failed', False):
             return ('No text received. Copying from the active application failed during Ctrl+C capture. '
                     'The application may block clipboard access or run as Administrator. '
                     'Use Screenshot Translate (Win+Alt+S) or copy and paste the text into Translate manually.')
+        if getattr(self, '_selection_in_terminal', False):
+            return ('No text received from the terminal window. Ctrl+C is never sent to a terminal, because it can '
+                    'interrupt or close the running program. Select the text again and try once more, or hold Shift '
+                    'while dragging if the program handles the mouse itself.')
         return ('No text received after three Ctrl+C attempts. The active application did not place '
                 'selected text on the clipboard. Select text and keep that application focused, '
                 'or use Screenshot Translate (Win+Alt+S) or copy and paste it into Translate manually.')
 
     def do_translate_or_fix(self, target_language: str,
-                            on_captured: Optional[Callable[[], None]] = None) -> None:
+                            on_captured: Optional[Callable[[], None]] = None,
+                            text: Optional[str] = None) -> None:
         """Merged translate-or-fix for the language hotkeys (Win+Alt+V/E/J/C + custom).
 
         Captures the live selection via Ctrl+C, honors the shared translation cooldown,
@@ -597,9 +611,11 @@ STRICT RULES (DO NOT include these rules in your response):
         5-tuple (original, result, target_language, trial_info, furigana_text) -
         is_grammar stays False downstream - because the output is always genuinely in
         target_language in both branches.
+
+        `text` given: use it instead of the selection (the popup's "Translate clipboard text").
         """
         current_time = time.time()
-        if current_time - self.last_translation_time < COOLDOWN:
+        if text is None and current_time - self.last_translation_time < COOLDOWN:
             logging.info("Cooldown active, please wait...")
             self.translation_queue.put(("", FailureText("Please wait a moment...", kind='notice'),
                                         target_language, None))
@@ -618,7 +634,7 @@ STRICT RULES (DO NOT include these rules in your response):
                 self.translation_queue.put(("", error_msg, target_language, None))
                 return
 
-            selected_text = self.get_selected_text()
+            selected_text = self.get_selected_text() if text is None else text
 
             if selected_text:
                 logging.info(f"Selected text: {len(selected_text)} chars")
@@ -643,7 +659,7 @@ STRICT RULES (DO NOT include these rules in your response):
                 trial_info = self.get_trial_info()
                 self.translation_queue.put((selected_text, result, target_language, trial_info, furigana_text))
             else:
-                error_msg = FailureText(self._selection_failure())
+                error_msg = self._selection_failure_notice()
                 logging.warning(error_msg)
                 self.translation_queue.put(("", error_msg, target_language, None))
         except Exception as e:
@@ -706,7 +722,8 @@ STRICT RULES (DO NOT include these rules in your response):
             logging.error(error_msg)
             self.translation_queue.put(("", error_msg, target_language, None))
 
-    def do_grammar_fix(self, on_captured: Optional[Callable[[], None]] = None) -> None:
+    def do_grammar_fix(self, on_captured: Optional[Callable[[], None]] = None,
+                       text: Optional[str] = None) -> None:
         """Fix the grammar of the currently selected text and queue the result.
 
         Mirrors do_translate_or_fix() (captures the live selection via Ctrl+C, honors a
@@ -716,7 +733,7 @@ STRICT RULES (DO NOT include these rules in your response):
         route it to the grammar popup (Copy/Replace only). Not saved to history.
         """
         current_time = time.time()
-        if current_time - self.last_grammar_fix_time < COOLDOWN:
+        if text is None and current_time - self.last_grammar_fix_time < COOLDOWN:
             logging.info("Grammar-fix cooldown active, please wait...")
             self.translation_queue.put(("", FailureText("Please wait a moment...", kind='notice'),
                                         "Grammar", None, None, True))
@@ -735,7 +752,7 @@ STRICT RULES (DO NOT include these rules in your response):
                 self.translation_queue.put(("", error_msg, "Grammar", None, None, True))
                 return
 
-            selected_text = self.get_selected_text()
+            selected_text = self.get_selected_text() if text is None else text
 
             if selected_text:
                 logging.info(f"Selected text for grammar fix: {len(selected_text)} chars")
@@ -750,7 +767,7 @@ STRICT RULES (DO NOT include these rules in your response):
                 trial_info = self.get_trial_info()
                 self.translation_queue.put((selected_text, corrected, "Grammar", trial_info, None, True))
             else:
-                error_msg = FailureText(self._selection_failure())
+                error_msg = self._selection_failure_notice()
                 logging.warning(error_msg)
                 self.translation_queue.put(("", error_msg, "Grammar", None, None, True))
         except Exception as e:

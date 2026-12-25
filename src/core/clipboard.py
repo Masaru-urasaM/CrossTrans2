@@ -31,6 +31,18 @@ class ClipboardManager:
             return 0
 
     @staticmethod
+    def is_private() -> bool:
+        """Did the app that wrote the clipboard ask others not to read it (password managers do)?"""
+        if not HAS_WIN32:
+            return False
+        try:
+            return any(win32clipboard.IsClipboardFormatAvailable(win32clipboard.RegisterClipboardFormat(name))
+                       for name in ('ExcludeClipboardContentFromMonitorProcessing',
+                                    'CanIncludeInClipboardHistory', 'Clipboard Viewer Ignore'))
+        except Exception:
+            return True
+
+    @staticmethod
     def save_clipboard() -> Optional[Dict[int, Any]]:
         """Save current clipboard content including files/images."""
         if not HAS_WIN32:

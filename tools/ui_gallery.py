@@ -1715,6 +1715,23 @@ def surface_quick_popup(ctx: Context) -> Shots:
         manager.close()
 
 
+def surface_capture_failed(ctx: Context) -> Shots:
+    """The selection could not be read: with clipboard text to offer, without, and a result without Replace."""
+    from src.core.result_status import FailureText
+    manager = ctx.app.quick_translate_manager
+    reason = 'No text received from the terminal window. Ctrl+C is never sent to a terminal.'
+    offer = '選択した文章がここに表示されます。Fixture text on the clipboard. ' * 12
+    for name, text in (('offer', FailureText(reason, clipboard_text=offer)), ('no-offer', FailureText(reason))):
+        manager.show(text, 'English', original='')
+        ctx.pump(0.3)
+        yield name, manager.popup
+        manager.dismiss()
+    manager.show('The result of a terminal selection.', 'English', original='端末の文章', allow_replace=False)
+    ctx.pump(0.3)
+    yield 'no-replace', manager.popup
+    manager.dismiss()
+
+
 def surface_audio_panel(ctx: Context) -> Shots:
     """The audio panel (Decision 88) in each phase the controller reports; the phases are told to it, nothing
     is recorded."""
@@ -1887,6 +1904,7 @@ def surface_audio_result(ctx: Context) -> Shots:
 
 
 SURFACES: Dict[str, Callable[[Context], Shots]] = {
+    'capture_failed': surface_capture_failed,
     'audio_capabilities': surface_audio_capabilities,
     'audio_result': surface_audio_result,
     'audio': surface_audio,

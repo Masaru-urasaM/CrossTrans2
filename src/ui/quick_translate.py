@@ -52,6 +52,7 @@ HORIZONTAL_PADDING = 50  # frame(30) + scrollbar(20)
 POPUP_FRAME_PADDING = 16
 POPUP_RING_PX = 1
 POPUP_ICON_PX = 16
+CLIPBOARD_PREVIEW_CHARS = 60  # how much of the offered clipboard text a failed capture shows
 ARROW = chr(0x2192)           # "Japanese -> English" in the header chip
 
 # The "Translated with ..." credit at the top of the popup: a footnote, so the caption
@@ -337,6 +338,9 @@ class QuickTranslateManager:
         self._on_open_settings: Optional[Callable[[], None]] = None
         self._on_open_dictionary: Optional[Callable[[str, str, Optional[tk.Misc]], None]] = None
         self._on_choose_source: Optional[Callable[[str], None]] = None
+        self._on_translate_clipboard: Optional[Callable[[str], None]] = None
+        self._on_screenshot: Optional[Callable[[], None]] = None
+        self._replace_allowed = True       # False: pasting would type into a terminal's command line
         self.popup_replace_btn: Optional[tk.Button] = None
         self.popup_retranslate_btn: Optional[tk.Button] = None
         self.popup_custom_prompt_btn: Optional[tk.Button] = None
@@ -395,7 +399,9 @@ class QuickTranslateManager:
                             on_re_translate: Optional[Callable[[], None]] = None,
                             on_custom_prompt_send: Optional[Callable[[str], None]] = None,
                             on_choose_source: Optional[Callable[[str], None]] = None,
-                            on_dismiss: Optional[Callable[[], None]] = None):
+                            on_dismiss: Optional[Callable[[], None]] = None,
+                            on_translate_clipboard: Optional[Callable[[str], None]] = None,
+                            on_screenshot: Optional[Callable[[], None]] = None):
         """Configure callback functions for quick translate actions.
 
         Args:
@@ -411,6 +417,8 @@ class QuickTranslateManager:
             on_custom_prompt_send: Called with the edit-box content when user clicks Send in custom-prompt mode
             on_choose_source: Called with "Japanese" or "Chinese (Simplified)" when the user
                 answers the kanji-only chooser - re-translate with that source (J6)
+            on_translate_clipboard: Called with the clipboard text a failed capture offered
+            on_screenshot: Called when the user picks a screenshot after a failed capture
         """
         self._on_copy = on_copy
         self._on_copy_and_replace = on_copy_and_replace
@@ -422,6 +430,8 @@ class QuickTranslateManager:
         self._on_custom_prompt_send = on_custom_prompt_send
         self._on_choose_source = on_choose_source
         self._on_dismiss = on_dismiss
+        self._on_translate_clipboard = on_translate_clipboard
+        self._on_screenshot = on_screenshot
 
     def _apply_noactivate(self):
         """Restore the result/edit focus policy after Tk updates its native wrapper."""
@@ -615,7 +625,8 @@ class QuickTranslateManager:
 
     def show(self, translated: str, target_lang: str, trial_info: dict = None, original: str = "",
              furigana_text: str = None, is_grammar: bool = False,
-             model_info: str = None, source_lang: str = None, audio_result=False, on_audio_play=None):
+             model_info: str = None, source_lang: str = None, audio_result=False, on_audio_play=None,
+             allow_replace: bool = True):
         """Show popup with translation result.
 
         Args:
@@ -634,6 +645,8 @@ class QuickTranslateManager:
             source_lang: The language a model (or the user) settled for `original`,
                 or None. Decides the readings on kanji-only text (J6), and whether
                 the Japanese / Chinese chooser is offered.
+            allow_replace: False leaves the Replace button out: the source is a terminal, or
+                the text did not come from a selection that a paste would replace.
 
         Sized in two steps (Decision 34). Here everything is built at alpha 0 and given
         its width - the rows that must fit whole are measured, the text is wrapped for
@@ -643,9 +656,10 @@ class QuickTranslateManager:
         """
         if defer_update(self.popup, 'popup-content', lambda: self.show(translated, target_lang,
                 trial_info, original, furigana_text=furigana_text, is_grammar=is_grammar,
-                model_info=model_info, source_lang=source_lang)):
+                model_info=model_info, source_lang=source_lang, allow_replace=allow_replace)):
             return
         self.close()
+        self._replace_allowed = allow_replace
 
         # Check if this is an error message
         self._audio_result = bool(audio_result)
@@ -748,7 +762,10 @@ class QuickTranslateManager:
         # target language is a reliable hint here, so a kanji-only translation
         # ("東京都") annotates where the source block cannot.
         # Error text is excluded: a diagnostic needs no readings.
-        insert_output(self.popup_text, '1.0', translated,
+        shown = translated
+        if is_error and self._clipboard_offer():
+            shown = f'{self._clipboard_preview()}\n\n{translated}'
+        insert_output(self.popup_text, '1.0', shown,
                       lang_hint=ruby_hint,
                       enabled=self._ruby_enabled() and not is_error)
         self.popup_text.config(state='disabled')
@@ -962,7 +979,7 @@ class QuickTranslateManager:
         # Replace button (copy translated text + paste into source app)
         self.popup_replace_btn = ui.Button(bar, "Replace", command=self._handle_copy_and_replace,
                                            kind='soft', on='surface', icon='arrow-left-right')
-        if not getattr(self, '_audio_result', False):
+        if self._replace_allowed and not getattr(self, '_audio_result', False):
             self.popup_replace_btn.pack(side=LEFT, fill=Y, padx=(gap, 0))
 
         # Re-translate + Dictionary are translation-only - skip them for grammar results
@@ -1003,6 +1020,10 @@ class QuickTranslateManager:
         bar, help_ = self._btn_frame, self._error_help
         gap = self._look.px(4)
         buttons = []
+        if popup_errors.is_capture_failure(self._current_translation):
+            if self._clipboard_offer():
+                buttons.append(("Translate clipboard text", self._handle_translate_clipboard, 'translate'))
+            buttons.append(("Screenshot Translate", self._handle_screenshot, 'crop'))
         if help_.fix == popup_errors.FIX_RETRY and self._current_original:
             buttons.append(("Try again", self._handle_re_translate, 'arrow-repeat'))
         if help_.fix != popup_errors.FIX_NONE:
@@ -1014,7 +1035,26 @@ class QuickTranslateManager:
         self.popup_open_btn = ui.Button(bar, "Open Translator", command=self._handle_open_translator,
                                         kind='soft' if buttons else 'accent', on='surface',
                                         icon='box-arrow-up-right')
-        self.popup_open_btn.pack(side=RIGHT)
+        self.popup_open_btn.pack(side=RIGHT, padx=(gap if buttons else 0, 0))
+
+    def _clipboard_offer(self) -> str:
+        return getattr(self._current_translation, 'clipboard_text', '')
+
+    def _clipboard_preview(self) -> str:
+        """What "Translate clipboard text" would send: its length and how it starts."""
+        text = self._clipboard_offer()
+        start = ' '.join(text[:CLIPBOARD_PREVIEW_CHARS * 2].split())
+        if len(start) > CLIPBOARD_PREVIEW_CHARS or len(text) > CLIPBOARD_PREVIEW_CHARS * 2:
+            start = start[:CLIPBOARD_PREVIEW_CHARS].rstrip() + '…'
+        return tr('Clipboard ({count} characters): {preview}', count=f'{len(text):,}', preview=start)
+
+    def _handle_translate_clipboard(self):
+        if self._on_translate_clipboard:
+            self._on_translate_clipboard(self._clipboard_offer())
+
+    def _handle_screenshot(self):
+        if self._on_screenshot:
+            self._on_screenshot()
 
     def _build_error_notice(self, parent) -> None:
         """What went wrong, in plain words, in an info bar - and "Details" over the original
@@ -2299,7 +2339,7 @@ class QuickTranslateManager:
 
     def _handle_copy_and_replace(self):
         """Handle replace button - Quick or Manual mode based on config."""
-        if getattr(self, '_audio_result', False):
+        if getattr(self, '_audio_result', False) or not self._replace_allowed:
             return
         is_quick = self.config and self.config.get_quick_replace()
 
@@ -2394,7 +2434,7 @@ class QuickTranslateManager:
         self.show(self._current_translation, self._current_target_lang,
                   self._current_trial_info, self._current_original,
                   furigana_text=self._current_furigana,
-                  source_lang=self._current_source_lang,
+                  source_lang=self._current_source_lang, allow_replace=self._replace_allowed,
                   **({'audio_result': True, 'on_audio_play': self._audio_play_callback,
                       'model_info': self._current_model_info} if getattr(self, '_audio_result', False) else {}))
 
