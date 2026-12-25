@@ -30,6 +30,11 @@ every run).
   share one clipboard, so the private desktop does not protect it: Tk's
   `clipboard` command is replaced by an in-memory one, and the Python routes to
   the real clipboard raise, like the other calls in the tables below.
+- **A scratch settings folder.** On 2026-12-25 a run replaced the developer's API
+  keys and settings with test values: some tests build a real `config.Config()`.
+  APPDATA now points at a scratch folder before the app is imported, unless the
+  caller (the galleries) already moved it. An audit hook also refuses to open,
+  move or delete anything in the real folder, whichever way a test got there.
 
 A refused call raises SessionGuardError - an OSError, which is what code coping
 with an offline machine or a busy clipboard expects - and is recorded, so a test
@@ -41,8 +46,10 @@ import functools
 import importlib
 import ipaddress
 import os
+import site
 import socket
 import sys
+import tempfile
 import threading
 
 import pytest
@@ -56,7 +63,9 @@ LOCK_PORT = None            # src.constants.LOCK_PORT, read by install()
 BLOCKED = []                # (test id or None, what it reached for), in order
 CURRENT_TEST = None         # set by conftest around each test
 NATIVE_ERRORS_SILENCED = False
+REAL_SETTINGS = None        # the developer's own settings folder, set by install()
 
+_SCRATCH_PROFILE = []       # the scratch APPDATA, removed when the process ends
 _ORIGINALS = {}             # (owner, attribute) -> what install() replaced
 _CLIPBOARD_KEYS = []        # the (owner, attribute) pairs `real_clipboard` hands back
 _DESKTOP_HANDLES = []       # kept open for the life of the process
@@ -453,6 +462,61 @@ def real_clipboard(root):
         root.tk.eval(_USE_FAKE_TK_CLIPBOARD)
 
 
+# --------------------------------------------------------------------------- #
+# The settings folder
+# --------------------------------------------------------------------------- #
+def real_appdata():
+    """The user's roaming AppData as Windows knows it, whatever APPDATA says now."""
+    if sys.platform != 'win32':
+        return None
+    path = ctypes.create_unicode_buffer(260)
+    csidl_appdata = 0x1a
+    if ctypes.WinDLL('shell32').SHGetFolderPathW(None, csidl_appdata, None, 0, path):
+        raise RuntimeError('Windows did not name the AppData folder; the settings cannot be protected')
+    return path.value
+
+
+def _normal(path):
+    return os.path.normcase(os.path.abspath(os.fsdecode(path)))
+
+
+def in_real_settings(path):
+    """Is `path` the developer's CrossTrans 2 settings folder, or inside it?"""
+    if REAL_SETTINGS is None or not isinstance(path, (str, bytes, os.PathLike)):
+        return False                        # an open file descriptor, or no path at all
+    path = _normal(path)
+    return path == REAL_SETTINGS or path.startswith(REAL_SETTINGS + os.sep)
+
+
+# audit event -> how many of its leading arguments are paths
+_FILE_EVENTS = {'open': 1, 'os.remove': 1, 'os.rename': 2, 'os.rmdir': 1, 'os.mkdir': 1,
+                'os.truncate': 1, 'shutil.rmtree': 1, 'os.link': 2, 'sqlite3.connect': 1,
+                '_winapi.CopyFile2': 2}         # shutil.copy2 on Windows; it opens nothing itself
+
+
+def _watch_settings(event, args):
+    count = _FILE_EVENTS.get(event)
+    if count and any(in_real_settings(path) for path in args[:count]):
+        block(f"the developer's own settings ({event} in {REAL_SETTINGS})")
+
+
+def protect_settings():
+    """Settings go to a scratch folder; the real one is out of reach for this process."""
+    global REAL_SETTINGS
+    real = real_appdata()
+    if real is None:
+        return
+    if _normal(os.environ.get('APPDATA') or real) == _normal(real):
+        # A child Python finds its per-user packages through APPDATA: keep them.
+        os.environ.setdefault('PYTHONUSERBASE', site.getuserbase())
+        scratch = tempfile.TemporaryDirectory(prefix='crosstrans-tests-', ignore_cleanup_errors=True)
+        _SCRATCH_PROFILE.append(scratch)
+        os.environ['APPDATA'] = scratch.name
+    from src.product import APP_ID          # reads no settings
+    REAL_SETTINGS = _normal(os.path.join(real, APP_ID))
+    sys.addaudithook(_watch_settings)
+
+
 def _import(name):
     try:
         return importlib.import_module(name)
@@ -488,6 +552,7 @@ def install():
         return
     silence_native_error_dialogs()
     enter_private_desktop()                 # first: no window or hook may exist yet
+    protect_settings()                      # before the app is imported: it reads APPDATA then
     from src.constants import LOCK_PORT as lock_port
     LOCK_PORT = lock_port
     _guard_network(lock_port)

@@ -65,8 +65,10 @@ jobs:
         run: python -m ruff check src tools tests main.py config.py
 
       - name: Run tests
+        # A test still running after five minutes hangs (the slowest takes under three): the run then prints
+        # where every thread is and stops, instead of being cancelled without a word at the job's limit.
         run: |
-          python -m pytest tests/ -q --junitxml=junit.xml --cov=src --cov-report=term-missing
+          python -m pytest tests/ -q -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true --junitxml=junit.xml --cov=src --cov-report=term-missing
 
       - name: Check the run actually ran
         if: always()

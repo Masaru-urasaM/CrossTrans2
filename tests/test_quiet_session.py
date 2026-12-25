@@ -304,6 +304,55 @@ class TestPythonRoutes:
         assert issubclass(quiet.SessionGuardError, OSError)
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='the Windows profile')
+class TestSettings:
+    """No test reads or writes the developer's keys, settings or history (Decision 119)."""
+
+    def test_the_app_keeps_its_settings_in_the_scratch_folder(self):
+        import config
+        from src.core import remote_config
+        assert quiet._normal(os.environ['APPDATA']) != quiet._normal(quiet.real_appdata())
+        for folder in (config.Config.CONFIG_DIR, remote_config.CACHE_DIR):
+            assert Path(folder).is_relative_to(os.environ['APPDATA']), folder
+            assert not quiet.in_real_settings(folder), folder
+
+    def test_the_real_folder_is_the_protected_one(self):
+        assert quiet.in_real_settings(os.path.join(quiet.real_appdata(), 'CrossTrans2', 'config.json'))
+        for path in (quiet.real_appdata(), quiet.real_appdata() + r'\CrossTrans2-other\a', 3, None):
+            assert not quiet.in_real_settings(path), path
+
+    def test_a_child_process_gets_the_scratch_folder_too(self):
+        child = subprocess.run([sys.executable, '-c', "import os; print(os.environ['APPDATA'])"],
+                               capture_output=True, text=True, timeout=60)
+        assert child.stdout.strip() == os.environ['APPDATA'], child.stderr
+
+    @pytest.mark.parametrize('reach', [
+        lambda path, other: open(path),
+        lambda path, other: open(path, 'w'),
+        lambda path, other: os.close(os.open(path, os.O_RDWR)),
+        lambda path, other: Path(path).write_text('x'),
+        lambda path, other: os.remove(path),
+        lambda path, other: os.replace(other, path),
+        lambda path, other: os.replace(path, other),
+        lambda path, other: os.mkdir(path + '.d'),
+        lambda path, other: shutil.copy2(other, path),
+    ], ids=['read', 'write', 'os.open', 'pathlib', 'remove', 'replace', 'move-away', 'mkdir', 'copy'])
+    def test_the_protected_folder_is_refused(self, tmp_path, monkeypatch, reach):
+        # A stand-in plays the real folder, so a broken guard costs the developer nothing.
+        folder = tmp_path / 'CrossTrans2'
+        folder.mkdir()
+        path, other = folder / 'config.json', tmp_path / 'other.txt'
+        path.write_text('keys')
+        other.write_text('x')
+        monkeypatch.setattr(quiet, 'REAL_SETTINGS', quiet._normal(folder))
+        with quiet.expect_blocked() as refused:
+            with pytest.raises(quiet.SessionGuardError):
+                reach(str(path), str(other))
+        monkeypatch.undo()
+        assert refused and 'own settings' in refused[0]
+        assert path.read_text() == 'keys'
+
+
 def test_a_swallowed_refusal_still_fails_the_test(tmp_path):
     """The conftest's teardown check, for real, in a child pytest: code that
     catches the SessionGuardError does not hide the attempt."""
