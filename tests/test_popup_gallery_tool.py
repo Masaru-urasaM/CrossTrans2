@@ -65,7 +65,7 @@ class FakeBox:
     def count(self, start, end, *options):
         if 'ypixels' in options:
             return (self.needed,)
-        return (self.lines - 1,)
+        return (self.lines,)
 
 
 class TestMetrics:
@@ -92,7 +92,7 @@ class TestMetrics:
             rows = {1: 1, 2: 2}                 # logical line -> display lines
 
             def count(self, start, end, *options):
-                return (self.rows[int(start.split('.')[0])] - 1,)
+                return (self.rows[int(start.split('.')[0])],)
 
         assert tool.chars_per_line(Wrapped(), "aaaaaa\nbbbbbbbbbb") == 6.0
         Wrapped.rows = {1: 1, 2: 1}

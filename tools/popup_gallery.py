@@ -70,6 +70,14 @@ def content_box(widget, axis):
     return size - 2 * (edge + pad)
 
 
+def display_lines(widget, start, stop):
+    """Display lines from `start` to `stop`, both at the start of a logical line (or the end).
+
+    Never count up to the last character of a line: on Tcl 9.0.5 that call does not return for wrapped
+    text with embedded windows, such as ruby frames (Tcl 9.0.4 is fine; found on CI, 2026-12-25)."""
+    return max(1, _first(widget.count(start, stop, 'update', 'displaylines')))
+
+
 def chars_per_line(widget, text):
     """Characters per display line in the worst paragraph: every logical line's length
     over the display lines Tk wrapped it into - an unwrapped line counts whole - and the
@@ -77,7 +85,7 @@ def chars_per_line(widget, text):
     counts as the characters it shows."""
     worst = 0.0
     for number, line in enumerate(text.split('\n'), start=1):
-        rows = _first(widget.count(f'{number}.0', f'{number}.end', 'update', 'displaylines')) + 1
+        rows = display_lines(widget, f'{number}.0', f'{number + 1}.0')
         worst = max(worst, len(line) / rows)
     return round(worst, 1)
 
@@ -86,7 +94,7 @@ def box_metrics(widget, text, measure):
     """How tall a text box is against how tall its content is, and how its lines run."""
     given = content_box(widget, 'y')
     needed = _first(widget.count('1.0', 'end', 'update', 'ypixels'))
-    lines = _first(widget.count('1.0', 'end -1c', 'update', 'displaylines')) + 1
+    lines = display_lines(widget, '1.0', 'end')
     width = content_box(widget, 'x')
     widest = max((measure(line) for line in text.split('\n')), default=0)
     return {'given': given, 'needed': needed, 'blank': max(0, given - needed),
